@@ -1,0 +1,40 @@
+"use client";
+
+import { useActionState } from "react";
+import { createMandant } from "@/app/actions/mandants";
+
+export function MandantForm({ orgSlug }: { orgSlug: string }) {
+  const [state, action, pending] = useActionState(createMandant, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <input type="hidden" name="orgSlug" value={orgSlug} />
+      <div><label className="label">Raison sociale</label><input name="name" className="input" required /></div>
+      <div className="grid grid-cols-2 gap-2">
+        <div><label className="label">SIREN</label><input name="siren" className="input" inputMode="numeric" /></div>
+        <div><label className="label">Email</label><input name="email" type="email" className="input" /></div>
+      </div>
+      <fieldset className="space-y-3 rounded-md border border-slate-200 p-3">
+        <legend className="px-1 text-xs font-medium text-slate-600">Convention de recouvrement (R124-3)</legend>
+        <div className="grid grid-cols-2 gap-2">
+          <div><label className="label">Référence</label><input name="conventionRef" className="input" required /></div>
+          <div><label className="label">Signée le</label><input name="signedAt" type="date" className="input" required /></div>
+        </div>
+        <div>
+          <label className="label">Débiteurs concernés</label>
+          <select name="debtorScope" className="input" defaultValue="MIXED">
+            <option value="B2B">Professionnels (B2B)</option>
+            <option value="B2C">Consommateurs (B2C)</option>
+            <option value="MIXED">Mixte</option>
+          </select>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <div><label className="label">Honoraires (%)</label><input name="feeRatePercent" type="number" step="0.01" min="0" max="100" defaultValue="15" className="input" required /></div>
+          <div><label className="label">Reversement (jours)</label><input name="remittanceDays" type="number" min="1" max="90" defaultValue="30" className="input" required /></div>
+        </div>
+      </fieldset>
+      {state?.error && <p className="text-sm text-red-600">{state.error}</p>}
+      {state?.ok && <p className="text-sm text-green-700">Mandant créé.</p>}
+      <button className="btn w-full" disabled={pending}>Créer le mandant</button>
+    </form>
+  );
+}

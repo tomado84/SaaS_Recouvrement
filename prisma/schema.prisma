@@ -1,0 +1,318 @@
+// Schéma du SaaS de recouvrement pour compte de tiers.
+// Référence métier : .claude/skills/recouvrement-domain/SKILL.md
+// Règle d'or : toute table métier porte organizationId (isolation multi-tenant).
+// Montants en centimes (Int), dates en UTC.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────── Socle SaaS ─────────────
+
+enum Role {
+  OWNER
+  ADMIN
+  MANAGER
+  AGENT
+  ACCOUNTANT
+  VIEWER
+}
+
+model User {
+  id           String       @id @default(cuid())
+  email        String       @unique
+  name         String?
+  passwordHash String
+  totpSecret   String? // 2FA (phase 1)
+  createdAt    DateTime     @default(now())
+  memberships  Membership[]
+}
+
+model Organization {
+  id        String    @id @default(cuid())
+  name      String
+  slug      String    @unique
+  siren     String?
+  address   String?
+  createdAt DateTime  @default(now())
+  deletedAt DateTime?
+
+  // Conditions d'exercice R124-2 CPCE (sociétés de recouvrement)
+  insurerName           String?
+  insurancePolicyNumber String?
+  insuranceExpiresAt    DateTime?
+  prosecutorDeclaredAt  DateTime? // déclaration au procureur de la République
+
+  memberships  Membership[]
+  mandants     Mandant[]
+  conventions  Convention[]
+  debtors      Debtor[]
+  dossiers     Dossier[]
+  bankAccounts BankAccount[]
+  auditLogs    AuditLog[]
+}
+
+model Membership {
+  id             String       @id @default(cuid())
+  userId         String
+  organizationId String
+  role           Role         @default(AGENT)
+  user           User         @relation(fields: [userId], references: [id])
+  organization   Organization @relation(fields: [organizationId], references: [id])
+
+  @@unique([userId, organizationId])
+}
+
+model AuditLog {
+  id             String       @id @default(cuid())
+  organizationId String
+  userId         String?
+  action         String
+  metadata       Json?
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id])
+
+  @@index([organizationId, createdAt])
+}
+
+// ───────────── Métier ─────────────
+
+enum DebtorType {
+  COMPANY
+  CONSUMER
+}
+
+enum DebtorScope {
+  B2B
+  B2C
+  MIXED
+}
+
+enum ClaimComponent {
+  PRINCIPAL
+  INTEREST
+  PENALTY // pénalités de retard B2B (dues au créancier)
+  FIXED_INDEMNITY // indemnité forfaitaire 40 € B2B
+  RECOVERY_FEE // frais de recouvrement : interdits sans titre exécutoire (L111-8 CPCE)
+  OTHER
+}
+
+enum FeeBase {
+  ALL_COLLECTED
+  PRINCIPAL_ONLY
+}
+
+enum DossierStatus {
+  IMPORTED
+  INCOMPLETE
+  READY
+  AMICABLE
+  FORMAL_NOTICE
+  TO_JUDICIAL
+  DISPUTED
+  PROMISED
+  PAYMENT_PLAN
+  INSOLVENCY
+  ON_HOLD
+  CLOSED_PAID
+  CLOSED_PARTIAL
+  CLOSED_UNRECOVERABLE
+  CLOSED_WITHDRAWN
+  CLOSED_PRESCRIBED
+}
+
+model Mandant {
+  id             String       @id @default(cuid())
+  organizationId String
+  name           String
+  siren          String?
+  email          String?
+  iban           String? // à chiffrer au repos (phase 2)
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  conventions    Convention[]
+  dossiers       Dossier[]
+
+  @@index([organizationId])
+}
+
+model Convention {
+  id              String           @id @default(cuid())
+  organizationId  String
+  mandantId       String
+  reference       String
+  signedAt        DateTime
+  validFrom       DateTime
+  validTo         DateTime?
+  debtorScope     DebtorScope
+  feeRateBps      Int // 1500 = 15 %
+  feeFixedCents   Int?
+  feeBase         FeeBase          @default(ALL_COLLECTED)
+  netting         Boolean          @default(true) // honoraires déduits du reversement
+  remittanceDays  Int              @default(30)
+  allocationOrder ClaimComponent[]
+  documentKey     String? // PDF signé
+  organization    Organization     @relation(fields: [organizationId], references: [id])
+  mandant         Mandant          @relation(fields: [mandantId], references: [id])
+  dossiers        Dossier[]
+
+  @@unique([organizationId, reference])
+  @@index([organizationId, mandantId])
+}
+
+model Debtor {
+  id             String       @id @default(cuid())
+  organizationId String
+  type           DebtorType
+  name           String
+  siren          String?
+  emails         String[]
+  phones         String[]
+  address        String?
+  riskScore      Int?
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  dossiers       Dossier[]
+
+  @@index([organizationId])
+}
+
+model Dossier {
+  id             String        @id @default(cuid())
+  organizationId String
+  mandantId      String
+  conventionId   String
+  debtorId       String
+  reference      String
+  mandantRef     String?
+  status         DossierStatus @default(IMPORTED)
+  assigneeId     String?
+  openedAt       DateTime      @default(now())
+  closedAt       DateTime?
+  closeReason    String?
+  organization   Organization  @relation(fields: [organizationId], references: [id])
+  mandant        Mandant       @relation(fields: [mandantId], references: [id])
+  convention     Convention    @relation(fields: [conventionId], references: [id])
+  debtor         Debtor        @relation(fields: [debtorId], references: [id])
+  claims         Claim[]
+  events         DossierEvent[]
+  promises       PaymentPromise[]
+  disputes       Dispute[]
+
+  @@unique([organizationId, reference])
+  @@index([organizationId, status])
+}
+
+model Claim {
+  id                  String      @id @default(cuid())
+  organizationId      String
+  dossierId           String
+  label               String
+  originDate          DateTime // exigibilité : point de départ de la prescription
+  lastInterruptionAt  DateTime?
+  hasEnforceableTitle Boolean     @default(false)
+  dossier             Dossier     @relation(fields: [dossierId], references: [id])
+  lines               ClaimLine[]
+
+  @@index([organizationId, dossierId])
+}
+
+model ClaimLine {
+  id          String         @id @default(cuid())
+  claimId     String
+  component   ClaimComponent
+  amount      Int
+  paid        Int            @default(0)
+  claim       Claim          @relation(fields: [claimId], references: [id])
+  allocations Allocation[]
+}
+
+model DossierEvent {
+  id             String   @id @default(cuid())
+  organizationId String
+  dossierId      String
+  type           String
+  actorType      String // USER | SYSTEM | DEBTOR | MANDANT
+  actorId        String?
+  payload        Json?
+  createdAt      DateTime @default(now())
+  dossier        Dossier  @relation(fields: [dossierId], references: [id])
+
+  @@index([organizationId, dossierId, createdAt])
+}
+
+model PaymentPromise {
+  id           String    @id @default(cuid())
+  dossierId    String
+  amount       Int
+  promisedDate DateTime
+  keptAt       DateTime?
+  dossier      Dossier   @relation(fields: [dossierId], references: [id])
+}
+
+model Dispute {
+  id         String    @id @default(cuid())
+  dossierId  String
+  reason     String
+  openedAt   DateTime  @default(now())
+  resolvedAt DateTime?
+  resolution String?
+  dossier    Dossier   @relation(fields: [dossierId], references: [id])
+}
+
+// ───────────── Fonds de tiers ─────────────
+
+model BankAccount {
+  id             String            @id @default(cuid())
+  organizationId String
+  label          String
+  iban           String
+  isDedicated    Boolean           @default(false) // compte affecté aux fonds des créanciers (R124-2)
+  organization   Organization      @relation(fields: [organizationId], references: [id])
+  transactions   BankTransaction[]
+}
+
+model BankTransaction {
+  id             String       @id @default(cuid())
+  organizationId String
+  bankAccountId  String
+  externalId     String
+  bookedAt       DateTime
+  amount         Int
+  label          String
+  status         String       @default("UNMATCHED") // UNMATCHED | MATCHED | MANUAL
+  bankAccount    BankAccount  @relation(fields: [bankAccountId], references: [id])
+  allocations    Allocation[]
+
+  @@unique([bankAccountId, externalId])
+}
+
+model Allocation {
+  id            String          @id @default(cuid())
+  transactionId String
+  claimLineId   String
+  amount        Int
+  createdAt     DateTime        @default(now())
+  transaction   BankTransaction @relation(fields: [transactionId], references: [id])
+  claimLine     ClaimLine       @relation(fields: [claimLineId], references: [id])
+}
+
+model Remittance {
+  id             String    @id @default(cuid())
+  organizationId String
+  mandantId      String
+  periodStart    DateTime
+  periodEnd      DateTime
+  grossCollected Int
+  fees           Int
+  netRemitted    Int
+  status         String    @default("DRAFT")
+  paidAt         DateTime?
+
+  @@index([organizationId, mandantId])
+}
