@@ -20,14 +20,14 @@ export async function purgeExpiredRateLimits(now: Date = new Date()): Promise<vo
 
 /**
  * Enregistre une tentative (une seule requête SQL atomique) et indique si elle reste sous la limite.
- * Le compteur repart à 1 lorsque la fenêtre est échue.
+ * Le compteur repart à 1 lorsque la fenêtre est échue. `count` est la valeur après cet appel.
  */
 export async function hitRateLimit(
   key: string,
   limit: number,
   windowSeconds: number,
   now: Date = new Date(),
-): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+): Promise<{ allowed: boolean; retryAfterSeconds: number; count: number }> {
   const rows = await db.$queryRaw<{ count: number; windowStart: Date }[]>`
     INSERT INTO "RateLimit" ("key", "windowStart", "count")
     VALUES (${key}, ${now}, 1)
@@ -49,7 +49,7 @@ export async function hitRateLimit(
   const retryAfterSeconds = allowed
     ? 0
     : Math.max(1, Math.ceil((windowStart.getTime() + windowSeconds * 1000 - now.getTime()) / 1000));
-  return { allowed, retryAfterSeconds };
+  return { allowed, retryAfterSeconds, count };
 }
 
 /** Lecture seule : true si la limite est atteinte dans la fenêtre courante. */

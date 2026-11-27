@@ -1,0 +1,275 @@
+import "dotenv/config";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { db } from "@/lib/server/db";
+import { sha256 } from "@/lib/server/crypto";
+import { createSessionRecord, findSession, revokeSession } from "@/lib/server/auth/sessions";
+import { currentTotp } from "@/lib/server/auth/totp";
+import { hitRateLimit, LIMITS } from "@/lib/server/auth/rate-limit";
+import { normalizeBackupCode } from "@/lib/domain/auth-rules";
+import {
+  beginEnrollment,
+  checkCredentials,
+  confirmEnrollment,
+  regenerateBackupCodes,
+  verifySecondFactor,
+} from "@/lib/server/auth/login";
+import { cleanupTestData, createTestUser } from "./helpers/factories";
+
+// Envoi d'email observable (pas de console ni d'appel Brevo pendant les tests).
+const sent = vi.hoisted(() => ({ mails: [] as { to: string; subject: string }[] }));
+vi.mock("@/lib/server/mail", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/server/mail")>()),
+  sendMail: async (msg: { to: string; subject: string }) => {
+    sent.mails.push({ to: msg.to, subject: msg.subject });
+  },
+}));
+
+const hasDb = !!process.env.DATABASE_URL;
+const GENERIC = "Email ou mot de passe invalide.";
+
+// Une IP différente par appel : le compteur par IP ne déborde pas d'un test à l'autre.
+const usedIps: string[] = [];
+function freshMeta() {
+  const n = usedIps.length;
+  const ip = `10.${Math.floor(Math.random() * 250) + 1}.${Math.floor(n / 250)}.${(n % 250) + 1}`;
+  usedIps.push(ip);
+  return { ip, userAgent: "vitest" };
+}
+
+/** Un code à 6 chiffres qui n'est valide ni au pas courant ni aux pas voisins. */
+function wrongCode(secret: string): string {
+  const now = Date.now();
+  const valid = new Set([-30_000, 0, 30_000].map((d) => currentTotp(secret, new Date(now + d))));
+  for (let i = 0; ; i++) {
+    const c = String(i).padStart(6, "0");
+    if (!valid.has(c)) return c;
+  }
+}
+
+async function events(userId: string, type: string) {
+  return db.securityEvent.count({ where: { userId, type } });
+}
+
+describe.skipIf(!hasDb)("connexion en deux étapes", () => {
+  beforeEach(() => {
+    sent.mails = [];
+  });
+
+  afterAll(async () => {
+    await db.rateLimit.deleteMany({ where: { key: { in: usedIps.map((ip) => `login:ip:${ip}`) } } });
+    await cleanupTestData();
+    await db.$disconnect();
+  });
+
+  describe("checkCredentials", () => {
+    it("bon mot de passe : ok, needsEnrollment vrai sans TOTP, faux avec TOTP", async () => {
+      const a = await createTestUser();
+      const ra = await checkCredentials(a.user.email, a.password, freshMeta());
+      expect(ra).toEqual({ ok: true, userId: a.user.id, needsEnrollment: true });
+      const b = await createTestUser({ withTotp: true });
+      const rb = await checkCredentials(b.user.email, b.password, freshMeta());
+      expect(rb).toEqual({ ok: true, userId: b.user.id, needsEnrollment: false });
+      expect(await events(a.user.id, "LOGIN_SUCCESS")).toBe(1);
+    });
+
+    it("mauvais mot de passe et email inconnu : même message exact", async () => {
+      const { user } = await createTestUser();
+      const wrong = await checkCredentials(user.email, "pas-le-bon-mot-de-passe", freshMeta());
+      const unknown = await checkCredentials("personne-123@test.invalid", "pas-le-bon-mot-de-passe", freshMeta());
+      expect(wrong).toEqual({ ok: false, error: GENERIC });
+      expect(unknown).toEqual({ ok: false, error: GENERIC });
+      expect(await events(user.id, "LOGIN_FAILED")).toBe(1);
+    });
+
+    it("l'email avec majuscules et espaces retrouve le compte", async () => {
+      const { user, password } = await createTestUser();
+      const r = await checkCredentials(`  ${user.email.toUpperCase()} `, password, freshMeta());
+      expect(r).toMatchObject({ ok: true, userId: user.id });
+    });
+
+    it("un compte désactivé est refusé avec le message générique, même avec le bon mot de passe", async () => {
+      const { user, password } = await createTestUser();
+      await db.user.update({ where: { id: user.id }, data: { disabledAt: new Date() } });
+      expect(await checkCredentials(user.email, password, freshMeta())).toEqual({ ok: false, error: GENERIC });
+    });
+
+    it("6e tentative après 5 échecs en 15 min sur le même email : refusée même avec le bon mot de passe", async () => {
+      const { user, password } = await createTestUser();
+      for (let i = 0; i < 5; i++) {
+        expect(await checkCredentials(user.email, "mauvais-mot-de-passe", freshMeta())).toEqual({ ok: false, error: GENERIC });
+      }
+      const blocked = await checkCredentials(`  ${user.email.toUpperCase()}`, password, freshMeta());
+      expect(blocked.ok).toBe(false);
+      if (!blocked.ok) {
+        expect(blocked.error).toContain(GENERIC);
+        expect(blocked.error).toContain("Trop de tentatives");
+      }
+      expect(await events(user.id, "RATE_LIMITED")).toBeGreaterThanOrEqual(1);
+    });
+
+    it("une connexion réussie remet à zéro le compteur de l'email", async () => {
+      const { user, password } = await createTestUser();
+      for (let i = 0; i < 4; i++) await checkCredentials(user.email, "mauvais-mot-de-passe", freshMeta());
+      expect((await checkCredentials(user.email, password, freshMeta())).ok).toBe(true);
+      for (let i = 0; i < 4; i++) await checkCredentials(user.email, "mauvais-mot-de-passe", freshMeta());
+      expect((await checkCredentials(user.email, password, freshMeta())).ok).toBe(true);
+    });
+
+    it("une IP qui a atteint sa limite est refusée même avec le bon mot de passe", async () => {
+      const { user, password } = await createTestUser();
+      const meta = freshMeta();
+      const [limit, window] = LIMITS.loginIp;
+      for (let i = 0; i < limit; i++) await hitRateLimit(`login:ip:${meta.ip}`, limit, window);
+      const r = await checkCredentials(user.email, password, meta);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error).toContain("Trop de tentatives");
+    });
+  });
+
+  describe("verifySecondFactor", () => {
+    it("code TOTP courant accepté ; le même code rejoué est refusé", async () => {
+      const { user, totpSecret } = await createTestUser({ withTotp: true });
+      const code = currentTotp(totpSecret!);
+      const s1 = await createSessionRecord(user.id, {});
+      expect(await verifySecondFactor(s1.sessionId, user.id, code, freshMeta())).toEqual({ ok: true });
+      expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).totpLastStep).not.toBeNull();
+      const s2 = await createSessionRecord(user.id, {});
+      const replay = await verifySecondFactor(s2.sessionId, user.id, code, freshMeta());
+      expect(replay).toMatchObject({ ok: false, sessionRevoked: false });
+      expect(await events(user.id, "MFA_SUCCESS")).toBe(1);
+      expect(await events(user.id, "MFA_FAILED")).toBe(1);
+    });
+
+    it("code de secours accepté une fois puis refusé", async () => {
+      const { user } = await createTestUser({ withTotp: true });
+      const [code] = await regenerateBackupCodes(user.id);
+      const s1 = await createSessionRecord(user.id, {});
+      expect(await verifySecondFactor(s1.sessionId, user.id, ` ${code.toUpperCase()} `, freshMeta())).toEqual({ ok: true });
+      expect(await events(user.id, "BACKUP_CODE_USED")).toBe(1);
+      const s2 = await createSessionRecord(user.id, {});
+      expect(await verifySecondFactor(s2.sessionId, user.id, code, freshMeta())).toMatchObject({ ok: false });
+    });
+
+    it("5 mauvais codes : session révoquée et findSession rend null", async () => {
+      const { user, totpSecret } = await createTestUser({ withTotp: true });
+      const { token, sessionId } = await createSessionRecord(user.id, {});
+      const bad = wrongCode(totpSecret!);
+      for (let i = 0; i < 4; i++) {
+        expect(await verifySecondFactor(sessionId, user.id, bad, freshMeta())).toMatchObject({ ok: false, sessionRevoked: false });
+      }
+      expect(await verifySecondFactor(sessionId, user.id, bad, freshMeta())).toMatchObject({ ok: false, sessionRevoked: true });
+      expect(await findSession(token)).toBeNull();
+      // Une session révoquée n'accepte plus rien, même un bon code.
+      const after = await verifySecondFactor(sessionId, user.id, currentTotp(totpSecret!), freshMeta());
+      expect(after).toMatchObject({ ok: false, sessionRevoked: true });
+    });
+
+    it("10 mauvais codes sur 3 sessions : le 11e est refusé même bon ; un seul email d'alerte", async () => {
+      const { user, totpSecret } = await createTestUser({ withTotp: true });
+      const bad = wrongCode(totpSecret!);
+      for (const n of [4, 4, 2]) {
+        const { sessionId } = await createSessionRecord(user.id, {});
+        for (let i = 0; i < n; i++) await verifySecondFactor(sessionId, user.id, bad, freshMeta());
+      }
+      const { sessionId } = await createSessionRecord(user.id, {});
+      const r = await verifySecondFactor(sessionId, user.id, currentTotp(totpSecret!), freshMeta());
+      expect(r).toMatchObject({ ok: false });
+      if (!r.ok) expect(r.error).toContain("Trop de tentatives");
+      // Le refus d'emblée ne consomme pas d'essai sur la session.
+      expect((await db.session.findUniqueOrThrow({ where: { id: sessionId } })).mfaAttempts).toBe(0);
+      expect(sent.mails.filter((m) => m.to === user.email)).toHaveLength(1);
+      expect(await events(user.id, "RATE_LIMITED")).toBeGreaterThanOrEqual(1);
+    });
+
+    it("refuse une session d'un autre utilisateur ou déjà révoquée", async () => {
+      const { user, totpSecret } = await createTestUser({ withTotp: true });
+      const other = await createTestUser({ withTotp: true });
+      const foreign = await createSessionRecord(other.user.id, {});
+      expect(await verifySecondFactor(foreign.sessionId, user.id, currentTotp(totpSecret!), freshMeta())).toMatchObject({ ok: false });
+      const own = await createSessionRecord(user.id, {});
+      await revokeSession(own.sessionId);
+      expect(await verifySecondFactor(own.sessionId, user.id, currentTotp(totpSecret!), freshMeta())).toMatchObject({
+        ok: false,
+        sessionRevoked: true,
+      });
+      expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).totpLastStep).toBeNull();
+    });
+  });
+
+  describe("enrôlement", () => {
+    it("confirmEnrollment avec un bon code : 10 codes renvoyés, 10 lignes hashées sans code en clair", async () => {
+      const { user } = await createTestUser();
+      const { secret, qrDataUrl, uri } = await beginEnrollment(user.id);
+      expect(qrDataUrl).toMatch(/^data:image\/png;base64,/);
+      expect(uri).toContain(secret);
+      const pending = await db.user.findUniqueOrThrow({ where: { id: user.id } });
+      expect(pending.totpEnabledAt).toBeNull();
+      expect(pending.totpSecretEnc).not.toContain(secret);
+
+      const r = await confirmEnrollment(user.id, currentTotp(secret));
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(r.backupCodes).toHaveLength(10);
+      const rows = await db.backupCode.findMany({ where: { userId: user.id } });
+      expect(rows).toHaveLength(10);
+      for (const row of rows) {
+        for (const code of r.backupCodes) {
+          expect(row.codeHash).not.toContain(code);
+          expect(row.codeHash).not.toContain(code.replace("-", ""));
+        }
+      }
+      expect(rows.map((x) => x.codeHash).sort()).toEqual(r.backupCodes.map((c) => sha256(normalizeBackupCode(c))).sort());
+      const enabled = await db.user.findUniqueOrThrow({ where: { id: user.id } });
+      expect(enabled.totpEnabledAt).not.toBeNull();
+      expect(enabled.totpLastStep).not.toBeNull();
+      expect(await events(user.id, "MFA_ENROLLED")).toBe(1);
+      expect(await checkCredentials(user.email, "Cheval-Agrafe-Batterie-9", freshMeta())).toMatchObject({ ok: true, needsEnrollment: false });
+    });
+
+    it("confirmEnrollment refuse un mauvais code ou l'absence d'enrôlement en cours", async () => {
+      const { user } = await createTestUser();
+      expect((await confirmEnrollment(user.id, "123456")).ok).toBe(false);
+      const { secret } = await beginEnrollment(user.id);
+      expect((await confirmEnrollment(user.id, wrongCode(secret))).ok).toBe(false);
+      expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).totpEnabledAt).toBeNull();
+    });
+
+    it("beginEnrollment remplace un secret en attente", async () => {
+      const { user } = await createTestUser();
+      const first = await beginEnrollment(user.id);
+      const second = await beginEnrollment(user.id);
+      expect(second.secret).not.toBe(first.secret);
+      expect((await confirmEnrollment(user.id, currentTotp(second.secret))).ok).toBe(true);
+    });
+
+    it("un compte dont la 2FA est déjà activée ne peut pas se ré-enrôler (contournement)", async () => {
+      const { user, totpSecret } = await createTestUser({ withTotp: true });
+      await expect(beginEnrollment(user.id)).rejects.toThrow();
+      expect((await confirmEnrollment(user.id, currentTotp(totpSecret!))).ok).toBe(false);
+      const row = await db.user.findUniqueOrThrow({ where: { id: user.id } });
+      expect(row.totpSecretEnc).toBe(user.totpSecretEnc);
+      expect(await db.backupCode.count({ where: { userId: user.id } })).toBe(0);
+    });
+  });
+
+  describe("regenerateBackupCodes", () => {
+    it("remplace tous les codes : les anciens ne marchent plus, les nouveaux oui", async () => {
+      const { user } = await createTestUser({ withTotp: true });
+      const old = await regenerateBackupCodes(user.id);
+      const fresh = await regenerateBackupCodes(user.id);
+      expect(fresh).toHaveLength(10);
+      expect(fresh.some((c) => old.includes(c))).toBe(false);
+      expect(await db.backupCode.count({ where: { userId: user.id } })).toBe(10);
+      expect(await events(user.id, "BACKUP_CODES_REGENERATED")).toBe(2);
+      const s1 = await createSessionRecord(user.id, {});
+      expect(await verifySecondFactor(s1.sessionId, user.id, old[0], freshMeta())).toMatchObject({ ok: false });
+      const s2 = await createSessionRecord(user.id, {});
+      expect(await verifySecondFactor(s2.sessionId, user.id, fresh[0], freshMeta())).toEqual({ ok: true });
+    });
+
+    it("refuse un compte sans 2FA activée", async () => {
+      const { user } = await createTestUser();
+      await expect(regenerateBackupCodes(user.id)).rejects.toThrow();
+    });
+  });
+});

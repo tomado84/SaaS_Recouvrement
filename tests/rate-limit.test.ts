@@ -36,7 +36,7 @@ describe.skipIf(!hasDb)("rate-limit", () => {
     for (let i = 0; i < 6; i++) await hitRateLimit(key, 5, 900);
     const later = new Date(Date.now() + 901_000);
     const r = await hitRateLimit(key, 5, 900, later);
-    expect(r).toEqual({ allowed: true, retryAfterSeconds: 0 });
+    expect(r).toEqual({ allowed: true, retryAfterSeconds: 0, count: 1 });
   });
 
   it("20 appels concurrents avec une limite de 5 : exactement 5 autorisés", async () => {
