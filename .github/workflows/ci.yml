@@ -22,6 +22,8 @@ jobs:
     env:
       DATABASE_URL: postgresql://recouvrement:recouvrement@localhost:5432/recouvrement?schema=public
       SESSION_SECRET: ci-only-secret-with-at-least-32-characters
+      ENCRYPTION_KEY: BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=
+      APP_URL: http://localhost:3000
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
