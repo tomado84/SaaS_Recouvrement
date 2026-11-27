@@ -38,7 +38,23 @@ export async function cleanupTestData(): Promise<void> {
   const orgIds = (await db.organization.findMany({ where: { slug: { startsWith: "test-" } }, select: { id: true } })).map((o) => o.id);
   const userIds = (await db.user.findMany({ where: { email: { endsWith: "@test.invalid" } }, select: { id: true } })).map((u) => u.id);
 
+  const inOrg = { in: orgIds };
+
   await db.$transaction([
+    // Métier, dans l'ordre des clés étrangères (comme le seed)
+    db.allocation.deleteMany({ where: { OR: [{ transaction: { organizationId: inOrg } }, { claimLine: { claim: { organizationId: inOrg } } }] } }),
+    db.bankTransaction.deleteMany({ where: { organizationId: inOrg } }),
+    db.bankAccount.deleteMany({ where: { organizationId: inOrg } }),
+    db.remittance.deleteMany({ where: { organizationId: inOrg } }),
+    db.dossierEvent.deleteMany({ where: { organizationId: inOrg } }),
+    db.paymentPromise.deleteMany({ where: { dossier: { organizationId: inOrg } } }),
+    db.dispute.deleteMany({ where: { dossier: { organizationId: inOrg } } }),
+    db.claimLine.deleteMany({ where: { claim: { organizationId: inOrg } } }),
+    db.claim.deleteMany({ where: { organizationId: inOrg } }),
+    db.dossier.deleteMany({ where: { organizationId: inOrg } }),
+    db.debtor.deleteMany({ where: { organizationId: inOrg } }),
+    db.convention.deleteMany({ where: { organizationId: inOrg } }),
+    db.mandant.deleteMany({ where: { organizationId: inOrg } }),
     db.securityEvent.deleteMany({ where: { userId: { in: userIds } } }),
     db.auditLog.deleteMany({ where: { OR: [{ organizationId: { in: orgIds } }, { userId: { in: userIds } }] } }),
     db.invitation.deleteMany({ where: { OR: [{ organizationId: { in: orgIds } }, { invitedById: { in: userIds } }, { email: { endsWith: "@test.invalid" } }] } }),
