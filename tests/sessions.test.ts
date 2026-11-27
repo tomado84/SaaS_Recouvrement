@@ -16,6 +16,8 @@ import { cleanupTestData, createTestOrg, createTestUser } from "./helpers/factor
 
 // Cookie de requête simulé et redirect/notFound observables, pour tester requireOrg hors de Next.
 const cookieJar = vi.hoisted(() => ({ token: undefined as string | undefined }));
+// readSession() appelle connection() : neutralisé hors d'une requête Next.
+vi.mock("next/server", () => ({ connection: async () => {} }));
 vi.mock("next/headers", () => ({
   cookies: async () => ({ get: (name: string) => (name === "session" && cookieJar.token ? { name, value: cookieJar.token } : undefined) }),
   headers: async () => new Headers(),

@@ -3,7 +3,7 @@ import { db } from "../db";
 import { decrypt, encrypt, sha256 } from "../crypto";
 import { mfaLockedEmail, sendMail } from "../mail";
 import { generateBackupCodes, normalizeBackupCode, normalizeEmail } from "@/lib/domain/auth-rules";
-import { hitRateLimit, isRateLimited, LIMITS, resetRateLimit } from "./rate-limit";
+import { hitRateLimit, LIMITS, resetRateLimit } from "./rate-limit";
 import { logSecurityEvent } from "./security-events";
 import { revokeSession, type ClientMeta } from "./sessions";
 import { generateTotpSecret, totpQrDataUrl, totpUri, verifyTotp } from "./totp";
@@ -41,18 +41,17 @@ export async function checkCredentials(
     select: { id: true, passwordHash: true, totpEnabledAt: true, disabledAt: true },
   });
 
-  const blocked =
-    (await isRateLimited(emailKey, emailLimit, emailWindow)) ||
-    (ipKey !== null && (await isRateLimited(ipKey, ipLimit, ipWindow)));
-  if (blocked) {
+  // Réservation AVANT la vérification : chaque tentative est comptée de façon atomique, si bien que
+  // des requêtes parallèles ne peuvent pas dépasser la limite (pas de « vérifier puis agir »).
+  const byEmail = await hitRateLimit(emailKey, emailLimit, emailWindow);
+  const byIp = ipKey ? await hitRateLimit(ipKey, ipLimit, ipWindow) : { allowed: true };
+  if (!byEmail.allowed || !byIp.allowed) {
     await logSecurityEvent("RATE_LIMITED", { userId: user?.id, meta, metadata: { action: "login" } });
     return { ok: false, error: `${LOGIN_ERROR}${TOO_MANY}` };
   }
 
   const match = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
   if (!user || !match || user.disabledAt) {
-    await hitRateLimit(emailKey, emailLimit, emailWindow);
-    if (ipKey) await hitRateLimit(ipKey, ipLimit, ipWindow);
     await logSecurityEvent("LOGIN_FAILED", {
       userId: user?.id,
       meta,
@@ -66,6 +65,19 @@ export async function checkCredentials(
   return { ok: true, userId: user.id, needsEnrollment: user.totpEnabledAt === null };
 }
 
+async function sendMfaLockedAlert(email: string) {
+  try {
+    await sendMail({ to: email, ...mfaLockedEmail() });
+  } catch (err) {
+    console.error("[login] échec de l'envoi de l'alerte de blocage 2FA", err);
+  }
+}
+
+/**
+ * Second facteur. Chaque essai est RÉSERVÉ avant la vérification du code (compteur de la session
+ * puis compteur du compte, tous deux atomiques) : des requêtes parallèles ne peuvent pas obtenir
+ * plus de 5 vérifications par session ni plus de 10 par heure et par compte.
+ */
 export async function verifySecondFactor(
   sessionId: string,
   userId: string,
@@ -83,62 +95,70 @@ export async function verifySecondFactor(
     return { ok: false, error: MFA_ERROR, sessionRevoked: false };
   }
 
+  // (a) Réserve un essai sur la session (au plus 5) ; RETURNING donne le rang de cet essai.
+  const reserved = await db.$queryRaw<{ mfaAttempts: number }[]>`
+    UPDATE "Session" SET "mfaAttempts" = "mfaAttempts" + 1
+    WHERE "id" = ${sessionId} AND "userId" = ${userId} AND "revokedAt" IS NULL
+      AND "mfaAttempts" < ${MFA_MAX_ATTEMPTS_PER_SESSION}
+    RETURNING "mfaAttempts"`;
+  if (reserved.length === 0) {
+    await revokeSession(sessionId, now);
+    return { ok: false, error: MFA_SESSION_REVOKED, sessionRevoked: true };
+  }
+  const attempt = reserved[0].mfaAttempts;
+  const lastAttempt = attempt >= MFA_MAX_ATTEMPTS_PER_SESSION;
+
+  const fail = async (error: string): Promise<{ ok: false; error: string; sessionRevoked: boolean }> => {
+    if (lastAttempt) {
+      await revokeSession(sessionId, now);
+      await logSecurityEvent("SESSION_REVOKED", { userId, meta, metadata: { reason: "mfa_attempts" } });
+      return { ok: false, error: MFA_SESSION_REVOKED, sessionRevoked: true };
+    }
+    return { ok: false, error, sessionRevoked: false };
+  };
+
+  // (b) Réserve un essai sur le compte (10 par heure).
   const mfaKey = `mfa:user:${userId}`;
   const [mfaLimit, mfaWindow] = LIMITS.mfaUser;
-  if (await isRateLimited(mfaKey, mfaLimit, mfaWindow)) {
+  const byUser = await hitRateLimit(mfaKey, mfaLimit, mfaWindow);
+  if (!byUser.allowed) {
     await logSecurityEvent("RATE_LIMITED", { userId, meta, metadata: { action: "mfa" } });
-    return { ok: false, error: MFA_LOCKED, sessionRevoked: false };
+    return fail(MFA_LOCKED);
   }
 
-  // 1. TOTP : l'anti-rejeu est garanti par une mise à jour conditionnelle de totpLastStep.
+  // (c) Vérification du code. TOTP : anti-rejeu par mise à jour conditionnelle de totpLastStep.
+  let method: "totp" | "backup_code" | null = null;
   const totp = verifyTotp(decrypt(user.totpSecretEnc), code, user.totpLastStep, now);
   if (totp.ok) {
     const updated = await db.user.updateMany({
       where: { id: userId, OR: [{ totpLastStep: null }, { totpLastStep: { lt: totp.step } }] },
       data: { totpLastStep: totp.step },
     });
-    if (updated.count === 1) {
-      await logSecurityEvent("MFA_SUCCESS", { userId, meta, metadata: { method: "totp" } });
-      return { ok: true };
-    }
+    if (updated.count === 1) method = "totp";
   } else {
-    // 2. Code de secours non utilisé (marqué utilisé de façon atomique).
+    // Code de secours non utilisé, marqué utilisé de façon atomique.
     const backup = await db.backupCode.findFirst({
       where: { userId, usedAt: null, codeHash: sha256(normalizeBackupCode(code)) },
       select: { id: true },
     });
     if (backup) {
       const used = await db.backupCode.updateMany({ where: { id: backup.id, usedAt: null }, data: { usedAt: now } });
-      if (used.count === 1) {
-        await logSecurityEvent("BACKUP_CODE_USED", { userId, meta });
-        await logSecurityEvent("MFA_SUCCESS", { userId, meta, metadata: { method: "backup_code" } });
-        return { ok: true };
-      }
+      if (used.count === 1) method = "backup_code";
     }
   }
 
-  // Échec : compteur de la session et compteur du compte.
-  const { mfaAttempts } = await db.session.update({
-    where: { id: sessionId },
-    data: { mfaAttempts: { increment: 1 } },
-    select: { mfaAttempts: true },
-  });
-  const { count } = await hitRateLimit(mfaKey, mfaLimit, mfaWindow);
-  await logSecurityEvent("MFA_FAILED", { userId, meta, metadata: { sessionAttempts: mfaAttempts } });
-  if (count === mfaLimit) {
-    // Seul l'échec qui atteint la limite déclenche l'alerte : un seul email par blocage.
-    try {
-      await sendMail({ to: user.email, ...mfaLockedEmail() });
-    } catch (err) {
-      console.error("[login] échec de l'envoi de l'alerte de blocage 2FA", err);
-    }
+  // (d) Succès : remise à zéro du compteur du compte. Échec : l'essai est déjà compté.
+  if (method) {
+    await resetRateLimit(mfaKey);
+    if (method === "backup_code") await logSecurityEvent("BACKUP_CODE_USED", { userId, meta });
+    await logSecurityEvent("MFA_SUCCESS", { userId, meta, metadata: { method } });
+    return { ok: true };
   }
-  if (mfaAttempts >= MFA_MAX_ATTEMPTS_PER_SESSION) {
-    await revokeSession(sessionId, now);
-    await logSecurityEvent("SESSION_REVOKED", { userId, meta, metadata: { reason: "mfa_attempts" } });
-    return { ok: false, error: MFA_SESSION_REVOKED, sessionRevoked: true };
-  }
-  return { ok: false, error: count >= mfaLimit ? MFA_LOCKED : MFA_ERROR, sessionRevoked: false };
+  await logSecurityEvent("MFA_FAILED", { userId, meta, metadata: { sessionAttempts: attempt } });
+  // L'essai qui a pris exactement la dernière place (rang unique) et a échoué bloque le compte :
+  // un seul email d'alerte par blocage.
+  if (byUser.count === mfaLimit) await sendMfaLockedAlert(user.email);
+  return fail(byUser.count >= mfaLimit ? MFA_LOCKED : MFA_ERROR);
 }
 
 /**

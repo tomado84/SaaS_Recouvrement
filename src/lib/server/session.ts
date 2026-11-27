@@ -1,5 +1,6 @@
 import "server-only";
 import { cookies, headers } from "next/headers";
+import { connection } from "next/server";
 import {
   createSessionRecord,
   findSession,
@@ -43,6 +44,9 @@ export async function startSession(userId: string): Promise<void> {
 }
 
 export async function readSession(): Promise<SessionInfo | null> {
+  // findSession calcule l'heure courante (expiration, lastSeenAt) : connection() marque d'abord le
+  // rendu comme lié à la requête, sinon Next signale une valeur instable lors du prérendu.
+  await connection();
   const token = (await cookies()).get(COOKIE)?.value;
   if (!token) return null;
   return findSession(token);

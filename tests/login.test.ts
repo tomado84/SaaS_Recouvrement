@@ -115,6 +115,17 @@ describe.skipIf(!hasDb)("connexion en deux étapes", () => {
       expect((await checkCredentials(user.email, password, freshMeta())).ok).toBe(true);
     });
 
+    it("20 mauvais mots de passe en parallèle sur un email : au plus 5 vérifications", async () => {
+      const { user, password } = await createTestUser();
+      const results = await Promise.all(
+        Array.from({ length: 20 }, () => checkCredentials(user.email, "mauvais-mot-de-passe", freshMeta())),
+      );
+      expect(results.filter((r) => !r.ok && r.error === GENERIC)).toHaveLength(5);
+      expect(await events(user.id, "LOGIN_FAILED")).toBe(5);
+      const after = await checkCredentials(user.email, password, freshMeta());
+      expect(after.ok).toBe(false);
+    });
+
     it("une IP qui a atteint sa limite est refusée même avec le bon mot de passe", async () => {
       const { user, password } = await createTestUser();
       const meta = freshMeta();
@@ -175,10 +186,56 @@ describe.skipIf(!hasDb)("connexion en deux étapes", () => {
       const r = await verifySecondFactor(sessionId, user.id, currentTotp(totpSecret!), freshMeta());
       expect(r).toMatchObject({ ok: false });
       if (!r.ok) expect(r.error).toContain("Trop de tentatives");
-      // Le refus d'emblée ne consomme pas d'essai sur la session.
-      expect((await db.session.findUniqueOrThrow({ where: { id: sessionId } })).mfaAttempts).toBe(0);
+      // Refusé avant toute vérification : le bon code n'a pas été consommé.
+      expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).totpLastStep).toBeNull();
       expect(sent.mails.filter((m) => m.to === user.email)).toHaveLength(1);
       expect(await events(user.id, "RATE_LIMITED")).toBeGreaterThanOrEqual(1);
+    });
+
+    it("un succès remet à zéro le compteur du compte", async () => {
+      const { user, totpSecret } = await createTestUser({ withTotp: true });
+      const bad = wrongCode(totpSecret!);
+      for (const n of [4, 4]) {
+        const { sessionId } = await createSessionRecord(user.id, {});
+        for (let i = 0; i < n; i++) await verifySecondFactor(sessionId, user.id, bad, freshMeta());
+      }
+      const s = await createSessionRecord(user.id, {});
+      expect(await verifySecondFactor(s.sessionId, user.id, currentTotp(totpSecret!), freshMeta())).toEqual({ ok: true });
+      expect(await db.rateLimit.findUnique({ where: { key: `mfa:user:${user.id}` } })).toBeNull();
+    });
+
+    it("20 mauvais codes en parallèle sur une session : au plus 5 vérifications, session révoquée", async () => {
+      const { user, totpSecret } = await createTestUser({ withTotp: true });
+      const { token, sessionId } = await createSessionRecord(user.id, {});
+      const bad = wrongCode(totpSecret!);
+      const results = await Promise.all(
+        Array.from({ length: 20 }, () => verifySecondFactor(sessionId, user.id, bad, freshMeta())),
+      );
+      expect(results.every((r) => !r.ok)).toBe(true);
+      expect(await events(user.id, "MFA_FAILED")).toBeLessThanOrEqual(5);
+      expect(await events(user.id, "MFA_FAILED")).toBe(5);
+      const row = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
+      expect(row.mfaAttempts).toBe(5);
+      expect(row.revokedAt).not.toBeNull();
+      expect(await findSession(token)).toBeNull();
+      expect(results.filter((r) => !r.ok && r.sessionRevoked).length).toBeGreaterThanOrEqual(15);
+    });
+
+    it("le même code TOTP envoyé en parallèle sur plusieurs sessions ne réussit qu'une fois", async () => {
+      const { user, totpSecret } = await createTestUser({ withTotp: true });
+      const code = currentTotp(totpSecret!);
+      const sessions = await Promise.all(Array.from({ length: 8 }, () => createSessionRecord(user.id, {})));
+      const results = await Promise.all(sessions.map((s) => verifySecondFactor(s.sessionId, user.id, code, freshMeta())));
+      expect(results.filter((r) => r.ok)).toHaveLength(1);
+    });
+
+    it("le même code de secours envoyé en parallèle ne réussit qu'une fois", async () => {
+      const { user } = await createTestUser({ withTotp: true });
+      const [code] = await regenerateBackupCodes(user.id);
+      const sessions = await Promise.all(Array.from({ length: 8 }, () => createSessionRecord(user.id, {})));
+      const results = await Promise.all(sessions.map((s) => verifySecondFactor(s.sessionId, user.id, code, freshMeta())));
+      expect(results.filter((r) => r.ok)).toHaveLength(1);
+      expect(await events(user.id, "BACKUP_CODE_USED")).toBe(1);
     });
 
     it("refuse une session d'un autre utilisateur ou déjà révoquée", async () => {
