@@ -1,0 +1,83 @@
+# Sprint 1 — note de reprise (fin de session du 27 novembre 2026)
+
+> À lire en premier à la prochaine session, avec le [plan](2026-11-27-phase1-sprint1-securite-equipe.md) et le [design](../specs/2026-11-27-phase1-sprint1-securite-equipe-design.md).
+> Branche : `feat/phase1-securite-equipe` (poussée, PR ouverte vers `main`). Dernier commit des tâches : `d232e91`.
+
+## Où on en est
+
+| Tâche | État | Commits |
+|---|---|---|
+| 1 Crypto et environnement | ✅ relue | `8a555ce` |
+| 2 Règles pures (mot de passe, rôles, codes de secours) | ✅ relue | `d6f311e` |
+| 3 TOTP avec anti-rejeu | ✅ relue | `199a3de` |
+| 4 Schéma, migration, seed, fabriques de test | ✅ relue (1 correction) | `660b4fc`, `6c8c83f` |
+| 5 Sessions en base, `requireOrg` exige la 2FA | ✅ relue | `218a8a7` |
+| 6 Limitation des tentatives | ✅ relue | `e74a1b4` |
+| 7 Module mail (console / Brevo) | ✅ relue | `f276df1` |
+| 8 Connexion en deux étapes et enrôlement | ✅ relue (1 correction) + vérifiée au navigateur | `2aba935`, `d232e91` |
+| 9 Invitations et `agence:creer` | ⏳ à faire | |
+| 10 Mot de passe oublié et Mon compte | ⏳ | |
+| 11 Écran Équipe | ⏳ | |
+| 12 Scripts d'administration | ⏳ | |
+| 13 CI, documentation, vérification finale | ⏳ | |
+| Revue finale de la branche + passe de corrections mineures | ⏳ | |
+
+État vérifié à l'arrêt : 103 tests verts, typecheck, lint et build OK. Connexion `responsable@demo.test` → `/login/2fa` → code TOTP → tableau de bord vérifiée dans le navigateur.
+
+## Comment reprendre
+
+1. Démarrer Postgres (voir « Environnement local ») et `git switch feat/phase1-securite-equipe`.
+2. Lancer `superpowers:subagent-driven-development` sur le plan, en reprenant **à la tâche 9**. Le registre détaillé de la session précédente est dans `.superpowers/sdd/2026-11-27-phase1-sprint1-securite-equipe/progress.md` (ignoré par git, présent seulement sur ce poste) ; les décisions qui comptent pour la suite sont recopiées ci-dessous.
+3. Après la tâche 13 : revue finale de toute la branche, puis passe sur les corrections mineures listées plus bas.
+
+## Décisions prises en cours d'exécution (valables pour les tâches 9 à 13)
+
+Elles complètent ou modifient le plan ; elles priment sur son texte quand ils divergent.
+
+- **Secret TOTP de démo** : `JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP` (otplib 13 refuse les secrets de moins de 16 octets). Constante dans `prisma/demo-constants.ts`.
+- **Scripts d'administration** : noms de fichiers `scripts/admin/{agence-creer,compte-reset-2fa,compte-desactiver,compte-reactiver}.ts` (entrées npm déjà présentes). Les services `src/lib/server/auth/sessions.ts`, `security-events.ts` et `login.ts` importent `db`, qui importe `server-only`. Décision : lancer les scripts avec `tsx --conditions=react-server …` pour que `server-only` se résolve en module vide et réutiliser les services tels quels. **À vérifier dès la tâche 9** ; sinon prévoir un client dédié (`adminDb()`).
+- **Limitation des tentatives : réserver avant de vérifier.** Chaque essai est compté *avant* le contrôle (connexion : clés email et IP avant bcrypt ; 2FA : compteur de session conditionnel puis clé `mfa:user`), et le compteur est remis à zéro en cas de succès. Les tâches 9 et 10 doivent appliquer le même schéma pour `invitationIp`, `resetEmail` et `resetIp`.
+- **Clés de limitation** : `login:email:<email normalisé>`, `login:ip:<ip>` (ignorée si IP inconnue), `mfa:user:<userId>`. Suivre ce format pour les nouvelles clés (`reset:email:…`, `reset:ip:…`, `invitation:ip:…`).
+- **`requireOrg`** redirige toute session sans 2FA vers `/login/2fa` ; c'est cette page qui envoie vers `/compte/2fa/activer` si l'utilisateur n'a pas encore de TOTP.
+- **Enrôlement** refusé côté serveur si `totpEnabledAt` est déjà posé (anti-contournement). Les codes de secours ne transitent que par l'état de l'action, jamais par une URL ou un cookie.
+- **Rotation de session** à la validation 2FA : la nouvelle session garde l'`expiresAt` d'origine (8 h depuis la connexion).
+- **`readSession`** appelle `await connection()` avant tout calcul de date (exigence Next 16).
+- **Tests** : les fichiers s'exécutent en série (`fileParallelism: false`) ; les données de test utilisent des agences `test-*` et des emails `@test.invalid`, nettoyés par `cleanupTestData()`.
+- **Pas de navigateur pour les sous-agents** : les vérifications manuelles du plan sont faites par la session principale (dans le navigateur intégré).
+
+## Corrections mineures à traiter lors de la passe finale
+
+Priorité haute (sécurité, défense en profondeur) :
+- `markMfaVerifiedAndRotate` : revérifier `disabledAt` et l'inactivité, comme `findSession`.
+- `endSession` : révoquer directement par `tokenHash` (même une session déjà expirée).
+- `crypto.ts` : `authTagLength: 16` et contrôle de la longueur de l'IV au déchiffrement ; contrôle strict du base64 de `ENCRYPTION_KEY`.
+- `mail.ts` : n'accepter que des liens `http(s)` ; retirer CR/LF du sujet.
+- `verifySecondFactor` : refuser une session déjà validée ; `submitMfa` : gérer proprement l'échec de `completeMfa`.
+- Connexion : vérifier la clé IP avant d'incrémenter la clé email.
+
+Qualité et tests :
+- Les suites de tests en base passent silencieusement sans `DATABASE_URL` : échouer explicitement en CI.
+- Tests manquants : bornes exactes d'expiration, `endSession` en base, rotation qui conserve `expiresAt`, limites de mot de passe (12/128), utilisateur désactivé en 2FA, IP inconnue, encodage du libellé TOTP.
+- Page d'enrôlement : réutiliser le secret en attente au lieu d'en générer un à chaque affichage.
+- `rate-limit.ts` : journaliser les erreurs de purge ; cast UTC explicite.
+- Supprimer `jose` et `SESSION_SECRET` (plus utilisés).
+- Typage `metadata` des événements de sécurité en `InputJsonValue`.
+
+## Points ouverts hors code
+
+- **IP client** : lue dans le premier élément de `x-forwarded-for`, falsifiable sans proxy de confiance. À fixer au déploiement Scaleway (spec : « à confirmer au déploiement »).
+- **Avertissement Next en développement** sur les pages d'agence (« `connection()` hors `<Suspense>` ») : c'est la dette déjà inscrite dans la ROADMAP (passage au streaming en phase 2). Les pages fonctionnent.
+- **À faire par Tomas** : comptes Brevo (clé API, domaine d'envoi) et Scaleway (préproduction), choix du domaine de préproduction.
+
+## Environnement local (Windows, ce poste)
+
+- Node.js 26 installé (`C:\Program Files\nodejs`). Dans Git Bash : `export PATH="/c/Program Files/nodejs:$PATH"`.
+- PostgreSQL 16 portable dans `C:\Users\tomas\projets\saas projet\pg16` (hors dépôt), port 5432, identifiants du `.env.example`. Il ne redémarre pas seul :
+
+```powershell
+& "C:\Users\tomas\projets\saas projet\pg16\package\native\bin\pg_ctl.exe" -D "C:\Users\tomas\projets\saas projet\pg16\data" -l "C:\Users\tomas\projets\saas projet\pg16\pg.log" start
+```
+
+- `.env` local contient une vraie `ENCRYPTION_KEY` (non commité).
+- Après une migration, redémarrer le serveur de dev : il garde en mémoire l'ancien client Prisma.
+- Code TOTP de démo du moment : `npm run db:seed` l'affiche (attention : le seed efface la base), ou `npx tsx -e 'import {currentTotp} from "./src/lib/server/auth/totp"; console.log(currentTotp("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"))'`.
