@@ -24,13 +24,23 @@ enum Role {
 }
 
 model User {
-  id           String       @id @default(cuid())
-  email        String       @unique
+  id           String   @id @default(cuid())
+  email        String   @unique
   name         String?
   passwordHash String
-  totpSecret   String? // 2FA (phase 1)
-  createdAt    DateTime     @default(now())
-  memberships  Membership[]
+  createdAt    DateTime @default(now())
+
+  // 2FA TOTP : secret chiffré AES-256-GCM (jamais en clair)
+  totpSecretEnc     String?
+  totpEnabledAt     DateTime?
+  totpLastStep      Int? // dernier pas TOTP accepté (anti-rejeu)
+  passwordChangedAt DateTime?
+  disabledAt        DateTime?
+
+  memberships         Membership[]
+  sessions            Session[]
+  passwordResetTokens PasswordResetToken[]
+  backupCodes         BackupCode[]
 }
 
 model Organization {
@@ -55,6 +65,7 @@ model Organization {
   dossiers     Dossier[]
   bankAccounts BankAccount[]
   auditLogs    AuditLog[]
+  invitations  Invitation[]
 }
 
 model Membership {
@@ -78,6 +89,80 @@ model AuditLog {
   organization   Organization @relation(fields: [organizationId], references: [id])
 
   @@index([organizationId, createdAt])
+}
+
+// ───────────── Sécurité et équipe ─────────────
+
+model Session {
+  id            String    @id @default(cuid())
+  tokenHash     String    @unique // SHA-256 du jeton du cookie
+  userId        String
+  createdAt     DateTime  @default(now())
+  lastSeenAt    DateTime  @default(now())
+  expiresAt     DateTime // absolu : création + 8 h
+  mfaVerifiedAt DateTime? // null = 2FA en attente
+  mfaAttempts   Int       @default(0)
+  revokedAt     DateTime?
+  userAgent     String?
+  ip            String?
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Invitation {
+  id             String       @id @default(cuid())
+  organizationId String
+  email          String // en minuscules
+  role           Role
+  tokenHash      String       @unique
+  invitedById    String? // null = créée par le script
+  expiresAt      DateTime // + 7 jours
+  acceptedAt     DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime // + 1 h
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model BackupCode {
+  id       String    @id @default(cuid())
+  userId   String
+  codeHash String
+  usedAt   DateTime?
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model RateLimit {
+  key         String   @id // ex. "login:email:<email>", "login:ip:<ip>"
+  windowStart DateTime
+  count       Int
+}
+
+// userId sans clé étrangère : les événements survivent à la suppression de l'utilisateur.
+model SecurityEvent {
+  id        String   @id @default(cuid())
+  userId    String?
+  type      String // LOGIN_SUCCESS, LOGIN_FAILED, MFA_ENROLLED, MFA_FAILED, ...
+  ip        String?
+  userAgent String?
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
 }
 
 // ───────────── Métier ─────────────
@@ -183,22 +268,22 @@ model Debtor {
 }
 
 model Dossier {
-  id             String        @id @default(cuid())
+  id             String           @id @default(cuid())
   organizationId String
   mandantId      String
   conventionId   String
   debtorId       String
   reference      String
   mandantRef     String?
-  status         DossierStatus @default(IMPORTED)
+  status         DossierStatus    @default(IMPORTED)
   assigneeId     String?
-  openedAt       DateTime      @default(now())
+  openedAt       DateTime         @default(now())
   closedAt       DateTime?
   closeReason    String?
-  organization   Organization  @relation(fields: [organizationId], references: [id])
-  mandant        Mandant       @relation(fields: [mandantId], references: [id])
-  convention     Convention    @relation(fields: [conventionId], references: [id])
-  debtor         Debtor        @relation(fields: [debtorId], references: [id])
+  organization   Organization     @relation(fields: [organizationId], references: [id])
+  mandant        Mandant          @relation(fields: [mandantId], references: [id])
+  convention     Convention       @relation(fields: [conventionId], references: [id])
+  debtor         Debtor           @relation(fields: [debtorId], references: [id])
   claims         Claim[]
   events         DossierEvent[]
   promises       PaymentPromise[]

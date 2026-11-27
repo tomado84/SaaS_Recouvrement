@@ -35,7 +35,7 @@ npm run db:seed
 npm run dev
 ```
 
-Ouvrez http://localhost:3000 et connectez-vous avec `gestionnaire@demo.test` (gestionnaire) ou `responsable@demo.test` (responsable, peut valider les mises en demeure), mot de passe `demo1234`. Toutes les données de démonstration sont fictives.
+Ouvrez http://localhost:3000 et connectez-vous avec `gestionnaire@demo.test` (gestionnaire) ou `responsable@demo.test` (responsable, peut valider les mises en demeure), mot de passe `demo1234`. Les comptes de démonstration ont la double authentification (TOTP) activée avec le secret `JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP` : saisissez-le (ou scannez un QR code qui le contient) dans une application d'authentification pour obtenir les codes à 6 chiffres. `npm run db:seed` affiche aussi le code actuel en fin d'exécution. La connexion exigera ce code dès que la 2FA sera branchée sur le parcours de connexion. Toutes les données de démonstration sont fictives.
 
 ## Commandes
 

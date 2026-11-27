@@ -6,6 +6,11 @@ import "dotenv/config";
 import bcrypt from "bcryptjs";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient, type ClaimComponent, type DossierStatus } from "../src/generated/prisma/client";
+import { encrypt } from "../src/lib/server/crypto";
+import { currentTotp } from "../src/lib/server/auth/totp";
+import { DEMO_TOTP_SECRET } from "./demo-constants";
+
+export { DEMO_TOTP_SECRET };
 
 const db = new PrismaClient({ adapter: new PrismaPg(process.env.DATABASE_URL!) });
 
@@ -37,10 +42,13 @@ async function main() {
     db.allocation.deleteMany(), db.bankTransaction.deleteMany(), db.bankAccount.deleteMany(), db.remittance.deleteMany(),
     db.dossierEvent.deleteMany(), db.paymentPromise.deleteMany(), db.dispute.deleteMany(), db.claimLine.deleteMany(),
     db.claim.deleteMany(), db.dossier.deleteMany(), db.debtor.deleteMany(), db.convention.deleteMany(), db.mandant.deleteMany(),
-    db.auditLog.deleteMany(), db.membership.deleteMany(), db.user.deleteMany(), db.organization.deleteMany(),
+    db.auditLog.deleteMany(), db.session.deleteMany(), db.invitation.deleteMany(), db.passwordResetToken.deleteMany(),
+    db.backupCode.deleteMany(), db.rateLimit.deleteMany(), db.securityEvent.deleteMany(),
+    db.membership.deleteMany(), db.user.deleteMany(), db.organization.deleteMany(),
   ]);
 
   const passwordHash = await bcrypt.hash("demo1234", 10);
+  const totpSecretEnc = encrypt(DEMO_TOTP_SECRET);
   const org = await createOrg("demo", "Recouvrement Démo SAS", true);
   const other = await createOrg("autre-agence", "Autre Agence (isolation)", false);
 
@@ -50,7 +58,7 @@ async function main() {
     { email: "autre@demo.test", name: "Utilisateur autre agence", role: "OWNER" as const, org: other },
   ];
   for (const u of users) {
-    await db.user.create({ data: { email: u.email, name: u.name, passwordHash, memberships: { create: { organizationId: u.org.id, role: u.role } } } });
+    await db.user.create({ data: { email: u.email, name: u.name, passwordHash, totpSecretEnc, totpEnabledAt: new Date(), memberships: { create: { organizationId: u.org.id, role: u.role } } } });
   }
 
   const mandantsData = [
@@ -111,6 +119,8 @@ async function main() {
   await db.dossier.create({ data: { organizationId: other.id, mandantId: om.id, conventionId: om.conventions[0].id, debtorId: od.id, reference: "DOS-X-0001", status: "AMICABLE" } });
 
   console.log(`Seed OK : ${ref - 1} dossiers dans « ${org.name} ». Connexion : gestionnaire@demo.test / demo1234`);
+  console.log(`2FA de démo — secret à saisir dans une application d'authentification : ${DEMO_TOTP_SECRET}`);
+  console.log(`Code TOTP actuel : ${currentTotp(DEMO_TOTP_SECRET)} (valable ~30 s)`);
 }
 
 main().finally(() => db.$disconnect());

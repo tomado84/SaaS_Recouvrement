@@ -9,5 +9,5 @@ export default defineConfig({
       "server-only": path.resolve(import.meta.dirname, "tests/server-only-stub.ts"),
     },
   },
-  test: { environment: "node", include: ["src/**/*.test.ts", "tests/**/*.test.ts"] },
+  test: { environment: "node", fileParallelism: false, include: ["src/**/*.test.ts", "tests/**/*.test.ts"] },
 });
