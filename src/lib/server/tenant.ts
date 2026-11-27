@@ -14,6 +14,8 @@ export class ForbiddenError extends Error {}
 export async function requireOrg(slug: string) {
   const session = await readSession();
   if (!session) redirect("/login");
+  // 2FA obligatoire : aucune donnée d'agence tant qu'elle n'est pas validée sur cette session.
+  if (!session.mfaVerified) redirect("/login/2fa");
   const membership = await db.membership.findFirst({
     where: { userId: session.userId, organization: { slug, deletedAt: null } },
     include: { organization: true, user: { select: { id: true, name: true, email: true } } },

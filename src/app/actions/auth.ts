@@ -4,7 +4,7 @@ import bcrypt from "bcryptjs";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/lib/server/db";
-import { createSession, deleteSession } from "@/lib/server/session";
+import { endSession, startSession } from "@/lib/server/session";
 
 const LoginSchema = z.object({ email: z.email(), password: z.string().min(1) });
 
@@ -21,12 +21,12 @@ export async function login(_prev: LoginState, formData: FormData): Promise<Logi
   if (!user || !(await bcrypt.compare(parsed.data.password, user.passwordHash))) {
     return { error: "Email ou mot de passe invalide." };
   }
-  await createSession(user.id);
+  await startSession(user.id);
   const org = user.memberships[0]?.organization;
   redirect(org ? `/app/${org.slug}` : "/app");
 }
 
 export async function logout() {
-  await deleteSession();
+  await endSession();
   redirect("/login");
 }

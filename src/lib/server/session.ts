@@ -1,28 +1,25 @@
 import "server-only";
-import { jwtVerify, SignJWT } from "jose";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
+import {
+  createSessionRecord,
+  findSession,
+  markMfaVerifiedAndRotate,
+  revokeSession,
+  type ClientMeta,
+  type SessionInfo,
+} from "./auth/sessions";
 
 /**
- * Session sans état dans un cookie signé (HS256), selon le guide d'authentification Next.js.
- * Feuille de route : 2FA TOTP obligatoire pour le personnel (phase 1).
+ * Couche cookie des sessions en base (voir `auth/sessions.ts`). Le cookie contient le jeton brut ;
+ * la base n'en garde que l'empreinte. `startSession`, `completeMfa` et `endSession` écrivent le
+ * cookie : à appeler uniquement depuis une Server Function ou un Route Handler.
  */
 const COOKIE = "session";
-const MAX_AGE_S = 60 * 60 * 8; // journée de travail
+const MAX_AGE_S = 60 * 60 * 8; // journée de travail, aligné sur l'expiration absolue
 
-function key() {
-  const secret = process.env.SESSION_SECRET;
-  if (!secret || secret.length < 32) throw new Error("SESSION_SECRET manquant ou trop court (32 caractères minimum)");
-  return new TextEncoder().encode(secret);
-}
+export type { ClientMeta, SessionInfo };
 
-export type SessionPayload = { userId: string };
-
-export async function createSession(userId: string) {
-  const token = await new SignJWT({ userId })
-    .setProtectedHeader({ alg: "HS256" })
-    .setIssuedAt()
-    .setExpirationTime(`${MAX_AGE_S}s`)
-    .sign(key());
+async function setCookie(token: string) {
   (await cookies()).set(COOKIE, token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
@@ -32,17 +29,38 @@ export async function createSession(userId: string) {
   });
 }
 
-export async function readSession(): Promise<SessionPayload | null> {
-  const token = (await cookies()).get(COOKIE)?.value;
-  if (!token) return null;
-  try {
-    const { payload } = await jwtVerify(token, key(), { algorithms: ["HS256"] });
-    return typeof payload.userId === "string" ? { userId: payload.userId } : null;
-  } catch {
-    return null;
-  }
+export async function getClientMeta(): Promise<ClientMeta> {
+  const h = await headers();
+  const ip = h.get("x-forwarded-for")?.split(",")[0]?.trim() || undefined;
+  const userAgent = h.get("user-agent") || undefined;
+  return { ip, userAgent };
 }
 
-export async function deleteSession() {
-  (await cookies()).delete(COOKIE);
+/** Ouvre une session (2FA en attente) et pose le cookie. */
+export async function startSession(userId: string): Promise<void> {
+  const { token } = await createSessionRecord(userId, await getClientMeta());
+  await setCookie(token);
+}
+
+export async function readSession(): Promise<SessionInfo | null> {
+  const token = (await cookies()).get(COOKIE)?.value;
+  if (!token) return null;
+  return findSession(token);
+}
+
+/** 2FA validée : renouvelle la session (nouveau jeton) et remplace le cookie. */
+export async function completeMfa(sessionId: string): Promise<void> {
+  const { token } = await markMfaVerifiedAndRotate(sessionId, await getClientMeta());
+  await setCookie(token);
+}
+
+/** Déconnexion : révoque la session en base et supprime le cookie. */
+export async function endSession(): Promise<void> {
+  const store = await cookies();
+  const token = store.get(COOKIE)?.value;
+  if (token) {
+    const session = await findSession(token);
+    if (session) await revokeSession(session.sessionId);
+  }
+  store.delete(COOKIE);
 }
