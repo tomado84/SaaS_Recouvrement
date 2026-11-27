@@ -179,7 +179,7 @@ Mise en service : reprise des données depuis l'ancien logiciel, facturée au fo
 
 ## Questions ouvertes
 
-1. Cible prioritaire pour le lancement : les sociétés de recouvrement (MVP plus simple, amiable seulement) ou les études de commissaires de justice (marché plus fermé, judiciaire attendu) ? **Recommandation : commencer par les sociétés de recouvrement, puis ouvrir le module judiciaire aux études en V2.**
+1. ~~Cible prioritaire~~ **Décidé :** lancement auprès des **sociétés de recouvrement** (amiable), ouverture aux **études de commissaires de justice** en V2 avec le module judiciaire.
 2. Interfaçage avec les logiciels d'étude existants : export simple ou intégration ?
 3. Prestataires pour le courrier et la lettre recommandée électronique, et agrégateur bancaire pour la récupération automatique des relevés.
 4. Validation juridique : gabarit de la lettre R124-4, ordre d'imputation des paiements, traitement des fonds de tiers des études.
