@@ -1,0 +1,74 @@
+generator client { provider = "prisma-client-js" }
+datasource db { provider = "postgresql" url = env("DATABASE_URL") }
+
+model User {
+  id            String       @id @default(cuid())
+  email         String       @unique
+  name          String?
+  createdAt     DateTime     @default(now())
+  memberships   Membership[]
+}
+
+model Organization {
+  id             String        @id @default(cuid())
+  name           String
+  slug           String        @unique
+  siren          String?
+  vatNumber      String?
+  stripeCustomerId String?     @unique
+  createdAt      DateTime      @default(now())
+  deletedAt      DateTime?
+  memberships    Membership[]
+  invitations    Invitation[]
+  subscription   Subscription?
+  auditLogs      AuditLog[]
+}
+
+enum Role { OWNER ADMIN MEMBER VIEWER }
+
+model Membership {
+  id             String       @id @default(cuid())
+  userId         String
+  organizationId String
+  role           Role         @default(MEMBER)
+  user           User         @relation(fields: [userId], references: [id])
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  @@unique([userId, organizationId])
+}
+
+model Invitation {
+  id             String       @id @default(cuid())
+  organizationId String
+  email          String
+  role           Role         @default(MEMBER)
+  token          String       @unique
+  expiresAt      DateTime
+  acceptedAt     DateTime?
+  organization   Organization @relation(fields: [organizationId], references: [id])
+}
+
+model Subscription {
+  id                   String       @id @default(cuid())
+  organizationId       String       @unique
+  stripeSubscriptionId String       @unique
+  plan                 String
+  status               String
+  currentPeriodEnd     DateTime
+  organization         Organization @relation(fields: [organizationId], references: [id])
+}
+
+model StripeEvent {
+  id          String   @id // event.id Stripe
+  processedAt DateTime @default(now())
+}
+
+model AuditLog {
+  id             String       @id @default(cuid())
+  organizationId String
+  userId         String?
+  action         String
+  metadata       Json?
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  @@index([organizationId, createdAt])
+}
