@@ -28,8 +28,10 @@ async function findByEmail(email: string) {
 export async function resetMfaByEmail(email: string): Promise<boolean> {
   const user = await findByEmail(email);
   if (!user) return false;
-  await db.$transaction((tx) => clearUserMfa(tx, user.id));
-  await revokeAllSessions(user.id);
+  await db.$transaction(async (tx) => {
+    await clearUserMfa(tx, user.id);
+    await revokeAllSessions(user.id, undefined, new Date(), tx);
+  });
   await logSecurityEvent("MFA_RESET", { userId: user.id, metadata: { by: "operator" } });
   return true;
 }
@@ -37,8 +39,11 @@ export async function resetMfaByEmail(email: string): Promise<boolean> {
 export async function disableAccount(email: string): Promise<boolean> {
   const user = await findByEmail(email);
   if (!user) return false;
-  if (!user.disabledAt) await db.user.update({ where: { id: user.id }, data: { disabledAt: new Date() } });
-  await revokeAllSessions(user.id);
+  await db.$transaction(async (tx) => {
+    const now = new Date();
+    if (!user.disabledAt) await tx.user.update({ where: { id: user.id }, data: { disabledAt: now } });
+    await revokeAllSessions(user.id, undefined, now, tx);
+  });
   await logSecurityEvent("ACCOUNT_DISABLED", { userId: user.id, metadata: { by: "operator" } });
   return true;
 }

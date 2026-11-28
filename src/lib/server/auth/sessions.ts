@@ -1,3 +1,4 @@
+import type { Prisma } from "@/generated/prisma/client";
 import { db } from "../db";
 import { generateToken, sha256 } from "../crypto";
 
@@ -65,8 +66,15 @@ export async function markMfaVerifiedAndRotate(
 ): Promise<{ token: string }> {
   const token = generateToken();
   await db.$transaction(async (tx) => {
-    const old = await tx.session.findUnique({ where: { id: sessionId } });
-    if (!old || old.revokedAt || now.getTime() >= old.expiresAt.getTime()) {
+    // Mêmes règles que findSession : révoquée, expirée, inactive depuis plus de 2 h ou compte désactivé.
+    const old = await tx.session.findUnique({ where: { id: sessionId }, include: { user: { select: { disabledAt: true } } } });
+    if (
+      !old ||
+      old.revokedAt ||
+      old.user.disabledAt ||
+      now.getTime() >= old.expiresAt.getTime() ||
+      now.getTime() - old.lastSeenAt.getTime() > SESSION_IDLE_MS
+    ) {
       throw new Error("Session invalide");
     }
     // Garde contre une double rotation concurrente : une seule révocation réussit.
@@ -91,8 +99,27 @@ export async function revokeSession(sessionId: string, now: Date = new Date()): 
   await db.session.updateMany({ where: { id: sessionId, revokedAt: null }, data: { revokedAt: now } });
 }
 
-export async function revokeAllSessions(userId: string, exceptSessionId?: string, now: Date = new Date()): Promise<void> {
-  await db.session.updateMany({
+/**
+ * Déconnexion : révoque la session par l'empreinte du jeton du cookie, même si elle est déjà expirée
+ * ou inactive (findSession ne la retrouverait plus). Jeton vide : rien à faire.
+ */
+export async function revokeSessionByToken(token: string, now: Date = new Date()): Promise<void> {
+  if (!token) return;
+  await db.session.updateMany({ where: { tokenHash: sha256(token), revokedAt: null }, data: { revokedAt: now } });
+}
+
+/**
+ * Révoque toutes les sessions actives d'un utilisateur (sauf `exceptSessionId`). Avec `tx`, la
+ * révocation fait partie de la transaction de l'appelant : elle est validée (ou annulée) avec le
+ * changement qui la motive (2FA réinitialisée, mot de passe changé, compte désactivé…).
+ */
+export async function revokeAllSessions(
+  userId: string,
+  exceptSessionId?: string,
+  now: Date = new Date(),
+  tx: Prisma.TransactionClient = db,
+): Promise<void> {
+  await tx.session.updateMany({
     where: { userId, revokedAt: null, ...(exceptSessionId && { id: { not: exceptSessionId } }) },
     data: { revokedAt: now },
   });

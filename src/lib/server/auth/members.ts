@@ -115,12 +115,12 @@ export async function removeMember(orgId: string, actor: Actor, targetUserId: st
       data: { organizationId: orgId, userId: actor.userId, action: "member.removed", metadata: { targetUserId, role: target.role } },
     });
     const remaining = await tx.membership.count({ where: { userId: targetUserId } });
+    if (remaining === 0) await revokeAllSessions(targetUserId, undefined, new Date(), tx);
     return { ok: true as const, remaining };
   });
   if (!outcome.ok) return outcome;
 
   if (outcome.remaining === 0) {
-    await revokeAllSessions(targetUserId);
     await logSecurityEvent("SESSION_REVOKED", {
       userId: targetUserId,
       metadata: { reason: "removed_from_last_org", orgId, byUserId: actor.userId },
@@ -150,6 +150,7 @@ export async function resetMemberMfa(orgId: string, actor: Actor, targetUserId: 
     if (others > 0) return fail(MULTI_ORG_MFA);
 
     const user = await clearUserMfa(tx, targetUserId);
+    await revokeAllSessions(targetUserId, undefined, new Date(), tx);
     const org = await tx.organization.findUniqueOrThrow({ where: { id: orgId }, select: { name: true } });
     await tx.auditLog.create({
       data: { organizationId: orgId, userId: actor.userId, action: "member.mfa_reset", metadata: { targetUserId } },
@@ -158,7 +159,6 @@ export async function resetMemberMfa(orgId: string, actor: Actor, targetUserId: 
   });
   if (!outcome.ok) return outcome;
 
-  await revokeAllSessions(targetUserId);
   try {
     await sendMail({ to: outcome.email, ...mfaResetByAdminEmail({ orgName: outcome.orgName }) });
   } catch (err) {

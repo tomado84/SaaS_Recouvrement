@@ -5,7 +5,7 @@ import {
   createSessionRecord,
   findSession,
   markMfaVerifiedAndRotate,
-  revokeSession,
+  revokeSessionByToken,
   type ClientMeta,
   type SessionInfo,
 } from "./auth/sessions";
@@ -58,13 +58,10 @@ export async function completeMfa(sessionId: string): Promise<void> {
   await setCookie(token);
 }
 
-/** Déconnexion : révoque la session en base et supprime le cookie. */
+/** Déconnexion : révoque la session en base (même expirée ou inactive) et supprime le cookie. */
 export async function endSession(): Promise<void> {
   const store = await cookies();
   const token = store.get(COOKIE)?.value;
-  if (token) {
-    const session = await findSession(token);
-    if (session) await revokeSession(session.sessionId);
-  }
+  if (token) await revokeSessionByToken(token);
   store.delete(COOKIE);
 }

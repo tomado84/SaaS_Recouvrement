@@ -9,6 +9,7 @@ import {
   markMfaVerifiedAndRotate,
   revokeAllSessions,
   revokeSession,
+  revokeSessionByToken,
 } from "@/lib/server/auth/sessions";
 import { logSecurityEvent } from "@/lib/server/auth/security-events";
 import { requireOrg } from "@/lib/server/tenant";
@@ -139,6 +140,48 @@ describe.skipIf(!hasDb)("sessions en base", () => {
     const active = await listActiveSessions(user.id);
     expect(active.map((s) => s.id)).toEqual([b.sessionId]);
     expect(active[0]).toMatchObject({ ip: meta.ip, userAgent: meta.userAgent });
+  });
+
+  it("revokeAllSessions(…, tx) : la révocation suit la transaction (annulée avec elle)", async () => {
+    const { user } = await createTestUser();
+    const a = await createSessionRecord(user.id, meta);
+    await expect(
+      db.$transaction(async (tx) => {
+        await revokeAllSessions(user.id, undefined, new Date(), tx);
+        throw new Error("annulation");
+      }),
+    ).rejects.toThrow("annulation");
+    expect(await findSession(a.token)).not.toBeNull();
+    await db.$transaction((tx) => revokeAllSessions(user.id, undefined, new Date(), tx));
+    expect(await findSession(a.token)).toBeNull();
+  });
+
+  it("markMfaVerifiedAndRotate refuse un compte désactivé", async () => {
+    const { user } = await createTestUser();
+    const { sessionId } = await createSessionRecord(user.id, meta);
+    await db.user.update({ where: { id: user.id }, data: { disabledAt: new Date() } });
+    await expect(markMfaVerifiedAndRotate(sessionId, meta)).rejects.toThrow("Session invalide");
+    expect(await db.session.count({ where: { userId: user.id } })).toBe(1);
+  });
+
+  it("markMfaVerifiedAndRotate refuse une session inactive depuis plus de 2 h", async () => {
+    const { user } = await createTestUser();
+    const t0 = new Date();
+    const { sessionId } = await createSessionRecord(user.id, meta, t0);
+    const later = new Date(t0.getTime() + 2 * H + 1000);
+    await expect(markMfaVerifiedAndRotate(sessionId, meta, later)).rejects.toThrow("Session invalide");
+    expect(await db.session.count({ where: { userId: user.id } })).toBe(1);
+  });
+
+  it("revokeSessionByToken révoque même une session expirée par inactivité", async () => {
+    const { user } = await createTestUser();
+    const t0 = new Date(Date.now() - 3 * H);
+    const { token, sessionId } = await createSessionRecord(user.id, meta, t0);
+    expect(await findSession(token)).toBeNull(); // inactive : plus retrouvée…
+    await revokeSessionByToken(token);
+    // … mais bien révoquée en base.
+    expect((await db.session.findUniqueOrThrow({ where: { id: sessionId } })).revokedAt).not.toBeNull();
+    await expect(revokeSessionByToken("")).resolves.toBeUndefined();
   });
 
   it("logSecurityEvent crée une ligne", async () => {

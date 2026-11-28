@@ -135,13 +135,13 @@ export async function resetPassword(
       if (updated.count !== 1) throw new InvalidReset();
       // Les autres liens encore valables de l'utilisateur deviennent inutilisables.
       await tx.passwordResetToken.updateMany({ where: { userId, usedAt: null }, data: { usedAt: now } });
+      await revokeAllSessions(userId, undefined, now, tx);
     });
   } catch (err) {
     if (err instanceof InvalidReset) return invalid;
     throw err;
   }
 
-  await revokeAllSessions(userId, undefined, now);
   // Connexion possible aussitôt (la 2FA reste exigée).
   await resetRateLimit(`login:email:${normalizeEmail(pre.user.email)}`);
   await safeSend(pre.user.email, passwordChangedEmail());
@@ -173,13 +173,13 @@ export async function changePassword(userId: string, sessionId: string, current:
 
   const now = new Date();
   const passwordHash = await bcrypt.hash(next, BCRYPT_COST);
-  await db.$transaction([
-    db.user.update({ where: { id: userId }, data: { passwordHash, passwordChangedAt: now } }),
+  await db.$transaction(async (tx) => {
+    await tx.user.update({ where: { id: userId }, data: { passwordHash, passwordChangedAt: now } });
     // Un lien de réinitialisation demandé avant le changement ne sert plus.
-    db.passwordResetToken.updateMany({ where: { userId, usedAt: null }, data: { usedAt: now } }),
-  ]);
+    await tx.passwordResetToken.updateMany({ where: { userId, usedAt: null }, data: { usedAt: now } });
+    await revokeAllSessions(userId, sessionId, now, tx);
+  });
   await resetRateLimit(key);
-  await revokeAllSessions(userId, sessionId, now);
   await safeSend(user.email, passwordChangedEmail());
   await logSecurityEvent("PASSWORD_CHANGED", { userId });
   return { ok: true };
