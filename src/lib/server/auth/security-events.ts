@@ -15,6 +15,7 @@ export type SecurityEventType =
   | "PASSWORD_RESET"
   | "SESSION_REVOKED"
   | "RATE_LIMITED"
+  | "INVITATION_ACCEPTED"
   | "ACCOUNT_DISABLED"
   | "ACCOUNT_ENABLED";
 

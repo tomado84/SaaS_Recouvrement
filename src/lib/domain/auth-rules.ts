@@ -33,6 +33,22 @@ export function checkPassword(
   return { ok: true };
 }
 
+const NEXT_MAX = 200;
+
+/**
+ * Valide un paramètre `next` de redirection après connexion : uniquement un chemin interne
+ * (commence par un seul « / »), sans barre oblique inverse ni caractère de contrôle (les navigateurs
+ * retirent tabulations et retours à la ligne, « /\t/evil.com » deviendrait « //evil.com »).
+ * Renvoie null si la valeur n'est pas sûre : l'appelant utilise alors sa destination par défaut.
+ */
+export function safeNextPath(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > NEXT_MAX) return null;
+  if (!raw.startsWith("/") || raw.startsWith("//")) return null;
+  if (raw.includes("\\")) return null;
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return null;
+  return raw;
+}
+
 const ADMIN_MANAGEABLE: Role[] = ["MANAGER", "AGENT", "ACCOUNTANT", "VIEWER"];
 
 export function canManageRole(actor: Role, target: Role): boolean {

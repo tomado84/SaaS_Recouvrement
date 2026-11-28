@@ -5,6 +5,7 @@ import {
   generateBackupCodes,
   normalizeBackupCode,
   normalizeEmail,
+  safeNextPath,
   wouldLeaveNoOwner,
 } from "./auth-rules";
 
@@ -72,5 +73,25 @@ describe("codes de secours", () => {
   it("normalise la saisie", () => {
     expect(normalizeBackupCode(" ABCDE fghjk ")).toBe("abcde-fghjk");
     expect(normalizeBackupCode("abcde-fghjk")).toBe("abcde-fghjk");
+  });
+});
+
+describe("safeNextPath", () => {
+  it("accepte un chemin relatif à l'application", () => {
+    expect(safeNextPath("/invitation/abc")).toBe("/invitation/abc");
+    expect(safeNextPath("/app/demo?onglet=1")).toBe("/app/demo?onglet=1");
+  });
+  it("refuse les redirections ouvertes", () => {
+    for (const raw of ["//evil.com", "/\\evil.com", "https://evil.com", "evil.com", "javascript:alert(1)", "/\t/evil.com", "/\n/evil.com", "/ok\\..\\evil"]) {
+      expect(safeNextPath(raw)).toBeNull();
+    }
+  });
+  it("refuse les valeurs vides, non textuelles ou trop longues", () => {
+    expect(safeNextPath("")).toBeNull();
+    expect(safeNextPath(null)).toBeNull();
+    expect(safeNextPath(undefined)).toBeNull();
+    expect(safeNextPath(["/app"])).toBeNull();
+    expect(safeNextPath(`/${"a".repeat(199)}`)).toBe(`/${"a".repeat(199)}`);
+    expect(safeNextPath(`/${"a".repeat(200)}`)).toBeNull();
   });
 });

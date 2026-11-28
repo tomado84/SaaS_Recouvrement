@@ -3,10 +3,11 @@
 import { useActionState } from "react";
 import { submitMfa } from "@/app/actions/auth";
 
-export function MfaForm() {
+export function MfaForm({ next }: { next: string | null }) {
   const [state, action, pending] = useActionState(submitMfa, undefined);
   return (
     <form action={action} className="space-y-4">
+      {next && <input type="hidden" name="next" value={next} />}
       <div>
         <label className="label" htmlFor="code">Code</label>
         <input

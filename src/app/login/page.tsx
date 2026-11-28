@@ -1,3 +1,4 @@
+import { safeNextPath } from "@/lib/domain/auth-rules";
 import { LoginForm } from "./login-form";
 
 const NOTICES: Record<string, string> = {
@@ -5,7 +6,8 @@ const NOTICES: Record<string, string> = {
 };
 
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {
-  const { raison } = await searchParams;
+  const { raison, next: rawNext } = await searchParams;
+  const next = safeNextPath(rawNext);
   const notice = typeof raison === "string" ? NOTICES[raison] : undefined;
   return (
     <main className="flex min-h-screen items-center justify-center px-4">
@@ -13,7 +15,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
         <h1 className="text-xl font-semibold">Mandato</h1>
         <p className="mb-6 text-sm text-slate-500">Connexion à votre espace de recouvrement</p>
         {notice && <p className="mb-4 rounded bg-red-50 p-3 text-sm text-red-700">{notice}</p>}
-        <LoginForm />
+        <LoginForm next={next} />
         {process.env.NODE_ENV !== "production" && (
           <div className="mt-6 space-y-1 rounded bg-amber-50 p-3 text-xs text-amber-800">
             <p>

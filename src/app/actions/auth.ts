@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { checkCredentials, confirmEnrollment, LOGIN_ERROR, verifySecondFactor } from "@/lib/server/auth/login";
 import { revokeSession } from "@/lib/server/auth/sessions";
+import { safeNextPath } from "@/lib/domain/auth-rules";
 import { completeMfa, endSession, getClientMeta, readSession, startSession } from "@/lib/server/session";
 
 // L'email est normalisé (espaces, majuscules) par checkCredentials : pas de validation de format ici.
@@ -21,7 +22,10 @@ export async function login(_prev: LoginState, formData: FormData): Promise<Logi
   const previous = await readSession();
   if (previous) await revokeSession(previous.sessionId);
   await startSession(result.userId);
-  redirect(result.needsEnrollment ? "/compte/2fa/activer" : "/login/2fa");
+  if (result.needsEnrollment) redirect("/compte/2fa/activer");
+  // `next` (ex. retour vers une invitation) est revalidé ici et de nouveau sur /login/2fa.
+  const next = safeNextPath(formData.get("next"));
+  redirect(next ? `/login/2fa?next=${encodeURIComponent(next)}` : "/login/2fa");
 }
 
 export type MfaState = { error?: string } | undefined;
@@ -29,7 +33,8 @@ export type MfaState = { error?: string } | undefined;
 export async function submitMfa(_prev: MfaState, formData: FormData): Promise<MfaState> {
   const session = await readSession();
   if (!session) redirect("/login");
-  if (session.mfaVerified) redirect("/app");
+  const next = safeNextPath(formData.get("next")) ?? "/app";
+  if (session.mfaVerified) redirect(next);
   const code = CodeSchema.safeParse(formData.get("code"));
   if (!code.success) return { error: "Code invalide." };
   const result = await verifySecondFactor(session.sessionId, session.userId, code.data, await getClientMeta());
@@ -41,7 +46,7 @@ export async function submitMfa(_prev: MfaState, formData: FormData): Promise<Mf
     return { error: result.error };
   }
   await completeMfa(session.sessionId);
-  redirect("/app");
+  redirect(next);
 }
 
 /** `backupCodes` n'est renvoyé qu'une fois, dans l'état de l'action : jamais dans une URL ni un cookie. */
