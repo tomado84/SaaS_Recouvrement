@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { commitEntryAction, loadDebtorAction, previewEntryAction } from "@/app/actions/dossier-entry";
 import type { DebtorProposal, EntryPreview } from "@/lib/server/dossiers/entry";
 import {
+  draftKey,
   draftToInput,
   draftToProbe,
   emptyDraft,
@@ -15,10 +16,13 @@ import {
   type EntryMode,
   type InvoiceDraft,
   type MandantOption,
+  visibleDebtorInfo,
 } from "./entry-draft";
 import { EntryForm } from "./entry-form";
 
-export type EntryReviewState = { draft: EntryDraft; preview: EntryPreview; dossierConventions: Record<string, string> };
+/** `key` : empreinte (draftKey) du brouillon vérifié ; `draft` sert à l'affichage facture par facture. */
+export type EntryReviewState = { draft: EntryDraft; key: string; preview: EntryPreview; dossierConventions: Record<string, string> };
+type DebtorInfo = { mandantId: string; proposals: DebtorProposal[]; errors: string[] };
 
 /** État et opérations de la saisie, communs aux modes formulaire et assistant. */
 export type EntryController = {
@@ -45,9 +49,13 @@ export type EntryController = {
 
 function useEntryController(orgSlug: string, today: string, mandants: MandantOption[]): EntryController {
   const router = useRouter();
-  const [draft, dispatch] = useReducer(entryReducer, today, emptyDraft);
+  const [initial] = useState(() => emptyDraft(today));
+  const [draft, dispatch] = useReducer(entryReducer, initial);
+  // Dernier brouillon connu, tenu à jour par `apply` (seul point de modification) : les suites
+  // asynchrones (après un await) partent du brouillon réel et non de celui capturé au clic.
+  const latest = useRef(initial);
   const [showErrors, setShowErrors] = useState(false);
-  const [debtor, setDebtor] = useState<EntryController["debtor"]>(null);
+  const [debtor, setDebtor] = useState<DebtorInfo | null>(null);
   const [rejected, setRejected] = useState<string[]>([]);
   const [review, setReview] = useState<EntryReviewState | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -55,8 +63,13 @@ function useEntryController(orgSlug: string, today: string, mandants: MandantOpt
   const probeSeq = useRef(0);
 
   const apply = (action: EntryAction) => {
-    const next = entryReducer(draft, action);
+    const next = entryReducer(latest.current, action);
+    latest.current = next;
     dispatch(action);
+    if (action.type === "setMandant") {
+      probeSeq.current++; // recherche en vol pour l'ancien mandant : ignorée
+      setDebtor(null);
+    }
     return next;
   };
 
@@ -64,18 +77,18 @@ function useEntryController(orgSlug: string, today: string, mandants: MandantOpt
   const fieldErrors = showErrors && !checked.ok ? checked.fieldErrors : {};
 
   const showPreview = (d: EntryDraft, preview: EntryPreview, dossierConventions: Record<string, string>) => {
-    setReview({ draft: d, preview, dossierConventions });
-    setDebtor({ proposals: preview.debtorProposals, errors: preview.debtorErrors });
+    setReview({ draft: d, key: draftKey(d), preview, dossierConventions });
+    setDebtor({ mandantId: d.mandantId, proposals: preview.debtorProposals, errors: preview.debtorErrors });
   };
 
   const probe = (d: EntryDraft = draft) => {
     const input = draftToProbe(d, today);
     if (input === null) return;
     const seq = ++probeSeq.current;
-    void previewEntryAction(orgSlug, input).then((res) => {
+    previewEntryAction(orgSlug, input).then((res) => {
       if (seq !== probeSeq.current || !res.preview) return; // réponse dépassée, ou erreur montrée à la vérification
-      setDebtor({ proposals: res.preview.debtorProposals, errors: res.preview.debtorErrors });
-    });
+      setDebtor({ mandantId: input.mandantId, proposals: res.preview.debtorProposals, errors: res.preview.debtorErrors });
+    }).catch(() => {}); // recherche d'appoint : un échec ne bloque rien, « Vérifier » le signalera
   };
 
   const verify = (d: EntryDraft = draft) => {
@@ -104,8 +117,10 @@ function useEntryController(orgSlug: string, today: string, mandants: MandantOpt
     else probe(next);
   };
 
+  const stale = review !== null && review.key !== draftKey(draft);
+
   const commit = () => {
-    if (!review || review.draft !== draft) return;
+    if (!review || stale) return;
     const res = draftToInput(draft);
     if (!res.ok) return;
     setMessage(null);
@@ -136,6 +151,7 @@ function useEntryController(orgSlug: string, today: string, mandants: MandantOpt
         setMessage(out.error ?? "Débiteur introuvable.");
         return;
       }
+      if (latest.current.mandantId !== mandantId) return; // mandant changé pendant le chargement
       refresh(apply({ type: "useExistingDebtor", debtorId, fields: out.debtor }));
     });
   };
@@ -149,13 +165,11 @@ function useEntryController(orgSlug: string, today: string, mandants: MandantOpt
     refresh(apply({ type: "setInvoice", index, patch }));
   };
 
-  const visible = debtor && { ...debtor, proposals: debtor.proposals.filter((p) => !rejected.includes(p.debtorId)) };
-
   return {
     orgSlug, today, mandants, draft, apply, fieldErrors,
-    debtor: visible,
+    debtor: visibleDebtorInfo(debtor, draft, rejected),
     review,
-    stale: review !== null && review.draft !== draft,
+    stale,
     message, busy,
     probe: () => probe(),
     verify,

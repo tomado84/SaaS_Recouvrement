@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import type { z } from "zod";
+import { z } from "zod";
 import { DossierEntrySchema, type DossierEntryInput } from "@/lib/domain/dossier-entry-schema";
 import { db } from "@/lib/server/db";
 import { commitDossierEntry, previewDossierEntry, type EntryPreview, type EntryResult } from "@/lib/server/dossiers/entry";
@@ -35,10 +35,10 @@ async function guarded<T>(orgSlug: string, run: (ctx: Ctx) => Promise<T>): Promi
  * Convention de chaque dossier existant visé par le plan (le dossier garde la sienne), pour
  * l'afficher au récapitulatif. Filtré par agence.
  */
-async function dossierConventions(organizationId: string, preview: EntryPreview): Promise<Record<string, string>> {
+async function dossierConventions(organizationId: string, mandantId: string, preview: EntryPreview): Promise<Record<string, string>> {
   const ids = preview.plan.targets.flatMap((t) => (t.kind === "EXISTING" ? [t.dossierId] : []));
   if (ids.length === 0) return {};
-  const rows = await db.dossier.findMany({ where: { organizationId, id: { in: ids } }, select: { id: true, conventionId: true } });
+  const rows = await db.dossier.findMany({ where: { organizationId, mandantId, id: { in: ids } }, select: { id: true, conventionId: true } });
   return Object.fromEntries(rows.map((r) => [r.id, r.conventionId]));
 }
 
@@ -50,7 +50,7 @@ export async function previewEntryAction(
     const parsed = DossierEntrySchema.safeParse(input);
     if (!parsed.success) return { error: invalidMessage(parsed.error) };
     const preview = await previewDossierEntry(ctx.org.id, parsed.data);
-    return { preview, dossierConventions: await dossierConventions(ctx.org.id, preview) };
+    return { preview, dossierConventions: await dossierConventions(ctx.org.id, parsed.data.mandantId, preview) };
   });
 }
 
@@ -64,7 +64,7 @@ export async function commitEntryAction(
     if (!parsed.success) return { error: invalidMessage(parsed.error) };
     if (typeof fingerprint !== "string" || fingerprint === "") return { error: "Vérifiez la saisie avant de créer le dossier." };
     const result = await commitDossierEntry({ organizationId: ctx.org.id, userId: ctx.user.id }, parsed.data, fingerprint);
-    if (result.status !== "OK") return { result, dossierConventions: await dossierConventions(ctx.org.id, result.preview) };
+    if (result.status !== "OK") return { result, dossierConventions: await dossierConventions(ctx.org.id, parsed.data.mandantId, result.preview) };
     const dossierIds = result.dossiers.map((d) => d.dossierId);
     await audit(ctx, "dossier.entry", { dossierIds });
     revalidatePath(`/app/${orgSlug}/dossiers`);
@@ -78,15 +78,18 @@ export type ExistingDebtorFields = {
   addressLine1: string; addressLine2: string; postalCode: string; city: string; country: string;
 };
 
+const LoadDebtorSchema = z.object({ mandantId: z.string().min(1), debtorId: z.string().min(1) });
+
 /** Coordonnées d'un débiteur proposé, reprises dans le brouillon après « Oui, c'est lui ». */
 export async function loadDebtorAction(
   orgSlug: string,
-  mandantId: string,
-  debtorId: string,
+  mandantId: unknown,
+  debtorId: unknown,
 ): Promise<{ error?: string; debtor?: ExistingDebtorFields }> {
   return guarded(orgSlug, async (ctx) => {
-    if (typeof mandantId !== "string" || typeof debtorId !== "string") return { error: "Débiteur introuvable chez ce mandant." };
-    const d = await db.debtor.findFirst({ where: { id: debtorId, organizationId: ctx.org.id, mandantId } });
+    const parsed = LoadDebtorSchema.safeParse({ mandantId, debtorId });
+    if (!parsed.success) return { error: invalidMessage(parsed.error) };
+    const d = await db.debtor.findFirst({ where: { id: parsed.data.debtorId, organizationId: ctx.org.id, mandantId: parsed.data.mandantId } });
     if (!d) return { error: "Débiteur introuvable chez ce mandant." };
     return {
       debtor: {

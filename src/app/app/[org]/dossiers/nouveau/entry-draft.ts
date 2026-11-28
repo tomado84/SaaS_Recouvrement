@@ -239,6 +239,27 @@ export function draftToInput(draft: EntryDraft): { ok: true; input: DossierEntry
 }
 
 /**
+ * Empreinte du contenu du brouillon (sans les clés React) : une vérification n'est périmée que si
+ * ce contenu a changé, quel que soit l'objet qui le porte (état React, retour de `apply`…).
+ */
+export function draftKey(draft: EntryDraft): string {
+  return JSON.stringify({ mandantId: draft.mandantId, debtor: buildDebtor(draft.debtor), invoices: buildInvoices(draft) });
+}
+
+/**
+ * Propositions et erreurs du débiteur à afficher : celles du mandant courant seulement (une
+ * réponse arrivée après un changement de mandant est ignorée), sans les débiteurs refusés.
+ */
+export function visibleDebtorInfo<P extends { debtorId: string }>(
+  info: { mandantId: string; proposals: P[]; errors: string[] } | null,
+  draft: EntryDraft,
+  rejected: string[],
+): { proposals: P[]; errors: string[] } | null {
+  if (info === null || info.mandantId !== draft.mandantId) return null;
+  return { proposals: info.proposals.filter((p) => !rejected.includes(p.debtorId)), errors: info.errors };
+}
+
+/**
  * Saisie servant à chercher le débiteur à la sortie d'un champ, avant que tout soit rempli : la
  * saisie complète si elle est valide, sinon le débiteur seul avec une facture fictive (dont le
  * plan est ignoré). `null` tant qu'il n'y a ni mandant ni critère de recherche (code client,

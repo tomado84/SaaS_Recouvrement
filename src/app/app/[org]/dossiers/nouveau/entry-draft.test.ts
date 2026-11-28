@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DossierEntrySchema } from "@/lib/domain/dossier-entry-schema";
-import { draftToInput, draftToProbe, emptyDraft, entryReducer, type EntryDraft } from "./entry-draft";
+import { draftKey, draftToInput, draftToProbe, emptyDraft, entryReducer, visibleDebtorInfo, type EntryAction, type EntryDraft } from "./entry-draft";
 
 const TODAY = "2026-11-28";
 
@@ -99,5 +99,46 @@ describe("draftToProbe", () => {
     expect(draftToProbe(emptyDraft(TODAY), TODAY)).toBeNull();
     const d = entryReducer(emptyDraft(TODAY), { type: "setMandant", mandantId: "m1" });
     expect(draftToProbe(d, TODAY)).toBeNull();
+  });
+});
+
+describe("draftKey (vérification périmée)", () => {
+  it("après un choix, le brouillon re-vérifié et l'état React ont la même empreinte", () => {
+    const base = filledDraft();
+    const choice: EntryAction = { type: "setInvoice", index: 0, patch: { chosenConventionId: "c2" } };
+    // Le contrôleur re-vérifie le retour de apply ; React stocke son propre objet issu du même réducteur.
+    const verified = entryReducer(base, choice);
+    const reactState = entryReducer(base, choice);
+    expect(verified).not.toBe(reactState);
+    expect(draftKey(verified)).toBe(draftKey(reactState));
+    // La vérification faite avant le choix, elle, est bien périmée.
+    expect(draftKey(base)).not.toBe(draftKey(reactState));
+  });
+
+  it("idem après « Oui, c'est lui » puis « Non »", () => {
+    const base = filledDraft();
+    const yes: EntryAction = { type: "useExistingDebtor", debtorId: "d1", fields: { name: "Connu" } };
+    expect(draftKey(entryReducer(base, yes))).toBe(draftKey(entryReducer(base, yes)));
+    const no = entryReducer(entryReducer(base, yes), { type: "clearExistingDebtor" });
+    expect(draftKey(no)).not.toBe(draftKey(entryReducer(base, yes)));
+  });
+
+  it("une modification de saisie rend la vérification périmée, pas les clés React", () => {
+    const base = filledDraft();
+    expect(draftKey(entryReducer(base, { type: "setLine", index: 0, line: 0, patch: { amount: "10" } }))).not.toBe(draftKey(base));
+    expect(draftKey({ ...base, invoices: base.invoices.map((inv) => ({ ...inv, key: "autre" })) })).toBe(draftKey(base));
+  });
+});
+
+describe("visibleDebtorInfo", () => {
+  const info = { mandantId: "m1", proposals: [{ debtorId: "d1" }, { debtorId: "d2" }], errors: ["Ce code client appartient déjà au débiteur X"] };
+
+  it("n'affiche pas les propositions d'un autre mandant (réponse tardive comprise)", () => {
+    const d = entryReducer(filledDraft(), { type: "setMandant", mandantId: "m2" });
+    expect(visibleDebtorInfo(info, d, [])).toBeNull();
+  });
+
+  it("masque les débiteurs refusés", () => {
+    expect(visibleDebtorInfo(info, filledDraft(), ["d1"])?.proposals).toEqual([{ debtorId: "d2" }]);
   });
 });

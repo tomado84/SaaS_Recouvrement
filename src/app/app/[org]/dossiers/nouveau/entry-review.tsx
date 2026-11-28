@@ -38,9 +38,8 @@ export function EntryReview({ entry }: { entry: EntryController }) {
 
   return (
     <div className="space-y-3">
-      {preview.debtorErrors.length > 0 && (
-        <ul className="space-y-1 text-sm text-red-600">{preview.debtorErrors.map((e) => <li key={e}>{e}</li>)}</ul>
-      )}
+      {/* Les messages eux-mêmes sont affichés une seule fois, dans le bloc débiteur. */}
+      {preview.debtorErrors.length > 0 && <p className="text-sm text-red-600">Le débiteur est à corriger : voir le bloc Débiteur.</p>}
       <ul className="divide-y divide-slate-100 rounded-md border border-slate-200 text-sm">
         {draft.invoices.map((inv, i) => {
           const key = normalizeRefKey(inv.invoiceRef);
