@@ -71,6 +71,11 @@ export async function syncCompleteness(
 
 /** Motifs et avertissements calculés à la lecture (fiche du dossier) ; n'écrit rien. */
 export async function loadCompleteness(organizationId: string, dossierId: string, now: Date = new Date()): Promise<Completeness> {
-  const { input } = await loadInput(db, organizationId, dossierId);
+  return completenessIn(db, organizationId, dossierId, now);
+}
+
+/** Comme `loadCompleteness`, sur un client donné (transaction). */
+export async function completenessIn(client: Tx, organizationId: string, dossierId: string, now: Date = new Date()): Promise<Completeness> {
+  const { input } = await loadInput(client, organizationId, dossierId);
   return dossierCompleteness(input, now);
 }

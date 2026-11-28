@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alertLabel, eventLabel } from "./labels";
+import { actorLabel, alertLabel, eventLabel } from "./labels";
 
 describe("libellés du journal", () => {
   it("donne un libellé français aux événements de la saisie", () => {
@@ -23,6 +23,20 @@ describe("libellés du journal", () => {
     const before = { name: "X", emails: [], postalCode: null, city: null };
     const after = { name: "X", emails: ["a@test.invalid"], postalCode: "75001", city: "Paris" };
     expect(eventLabel("DEBTOR_UPDATED", { before, after })).toBe("Coordonnées du débiteur modifiées (emails, adresse)");
+  });
+
+  it("traduit la raison système d'un changement de statut et garde un motif libre", () => {
+    expect(eventLabel("STATUS_CHANGED", { from: "INCOMPLETE", to: "READY", reason: "COMPLETENESS" }))
+      .toBe("Statut : Incomplet → Prêt (contrôle de complétude)");
+    expect(eventLabel("STATUS_CHANGED", { from: "READY", to: "CLOSED_WITHDRAWN", reason: "Retrait du mandant" }))
+      .toBe("Statut : Prêt → Retiré (Retrait du mandant)");
+    expect(eventLabel("STATUS_CHANGED", { from: "READY", to: "AMICABLE", reason: null })).toBe("Statut : Prêt → Amiable");
+  });
+
+  it("affiche l'auteur par son nom, sans rôle supposé", () => {
+    expect(actorLabel("USER", "Claire Durand")).toBe("Claire Durand");
+    expect(actorLabel("USER")).toBe("Utilisateur");
+    expect(actorLabel("SYSTEM")).toBe("Système");
   });
 
   it("garde le code brut pour un type inconnu", () => {

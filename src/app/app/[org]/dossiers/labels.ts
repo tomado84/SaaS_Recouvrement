@@ -14,7 +14,14 @@ export const ALERT_LABELS: Record<AttachmentAlert, string> = {
 export const alertLabel = (code: unknown): string =>
   typeof code === "string" && code in ALERT_LABELS ? ALERT_LABELS[code as AttachmentAlert] : `Alerte ${String(code)}`;
 
-export const ACTOR_LABELS: Record<string, string> = { USER: "Gestionnaire", SYSTEM: "Système", DEBTOR: "Débiteur" };
+const ACTOR_LABELS: Record<string, string> = { USER: "Utilisateur", SYSTEM: "Système", DEBTOR: "Débiteur", MANDANT: "Mandant" };
+
+/** Auteur d'un événement : le nom de l'utilisateur quand il est connu, sinon un libellé neutre. */
+export const actorLabel = (actorType: string, userName?: string): string =>
+  actorType === "USER" && userName ? userName : (ACTOR_LABELS[actorType] ?? actorType);
+
+/** Raisons système des changements de statut ; une raison saisie à la main est affichée telle quelle. */
+const STATUS_REASON_LABELS: Record<string, string> = { COMPLETENESS: "contrôle de complétude" };
 
 type Payload = Record<string, unknown>;
 type ClaimSnap = { invoiceRef?: string; label?: string; originDate?: string; entrustedAt?: string; hasEnforceableTitle?: boolean; lines?: { amount: number }[] };
@@ -64,7 +71,7 @@ export function eventLabel(type: string, payload: unknown): string {
       return `Alerte : ${alertLabel(p.code)}`;
     case "STATUS_CHANGED": {
       const status = (s: unknown) => STATUS_LABELS[s as DossierStatus] ?? String(s);
-      return `Statut : ${status(p.from)} → ${status(p.to)}${typeof p.reason === "string" && p.reason !== "" ? ` (${p.reason})` : ""}`;
+      return `Statut : ${status(p.from)} → ${status(p.to)}${typeof p.reason === "string" && p.reason !== "" ? ` (${STATUS_REASON_LABELS[p.reason] ?? p.reason})` : ""}`;
     }
     case "NOTE":
       return String(p.note ?? "");

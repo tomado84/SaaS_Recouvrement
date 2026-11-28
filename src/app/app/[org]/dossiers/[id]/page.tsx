@@ -7,9 +7,9 @@ import { APPROVAL_REQUIRED, STATUS_LABELS, allowedTransitions, type DossierStatu
 import { formatEUR } from "@/lib/domain/money";
 import { formatDateOnly } from "@/lib/domain/normalize";
 import { loadCompleteness } from "@/lib/server/dossiers/sync";
-import { entryOutcome, getDossier } from "@/lib/server/queries";
+import { entryOutcome, eventActorNames, getDossier } from "@/lib/server/queries";
 import { requireOrg } from "@/lib/server/tenant";
-import { ACTOR_LABELS, alertLabel, eventLabel } from "../labels";
+import { actorLabel, alertLabel, eventLabel } from "../labels";
 import { COMPONENT_LABELS } from "../nouveau/entry-draft";
 import { AddClaim, ClaimItem } from "./claim-editor";
 import { CompletenessCard } from "./completeness-card";
@@ -27,10 +27,13 @@ export default async function DossierPage({ params, searchParams }: PageProps<"/
   const canWrite = ctx.can("dossier.write");
   const policy = editPolicy(status);
   const editable = canWrite && policy !== "READ_ONLY";
-  const transitions = canWrite
-    ? allowedTransitions(status).filter((t) => !APPROVAL_REQUIRED.includes(t) || ctx.can("dossier.approve"))
-    : [];
   const completeness = await loadCompleteness(ctx.org.id, d.id);
+  // « Prêt » n'est proposé que pour un dossier complet (le service le refuse aussi).
+  const transitions = canWrite
+    ? allowedTransitions(status).filter((t) =>
+        (!APPROVAL_REQUIRED.includes(t) || ctx.can("dossier.approve")) && (t !== "READY" || completeness.issues.length === 0))
+    : [];
+  const actorNames = await eventActorNames(d.events);
 
   // Bandeau après une saisie : seuls les dossiers de cette agence sont listés.
   const saisie = typeof sp.saisie === "string" ? sp.saisie.split(",").map((s) => s.trim()).filter((s) => s !== "") : [];
@@ -110,6 +113,9 @@ export default async function DossierPage({ params, searchParams }: PageProps<"/
         <div className="card">
           <h2 className="mb-2 font-medium">Actions</h2>
           {transitions.length === 0 && <p className="text-sm text-slate-500">Aucune action disponible.</p>}
+          {canWrite && completeness.issues.length > 0 && allowedTransitions(status).includes("READY") && (
+            <p className="mb-2 text-xs text-slate-500">« Prêt » sera possible une fois les motifs de complétude corrigés.</p>
+          )}
           <div className="flex flex-wrap gap-2">
             {transitions.map((t) => (
               <form key={t} action={transitionDossier}>
@@ -196,7 +202,7 @@ export default async function DossierPage({ params, searchParams }: PageProps<"/
         <ol className="space-y-3">
           {d.events.map((e) => (
             <li key={e.id} className="border-l-2 border-indigo-200 pl-3 text-sm">
-              <div className="text-xs text-slate-400">{e.createdAt.toLocaleString("fr-FR", { timeZone: "Europe/Paris" })} · {ACTOR_LABELS[e.actorType] ?? e.actorType}</div>
+              <div className="text-xs text-slate-400">{e.createdAt.toLocaleString("fr-FR", { timeZone: "Europe/Paris" })} · {actorLabel(e.actorType, e.actorId === null ? undefined : actorNames.get(e.actorId))}</div>
               <div className={e.type === "ALERT" ? "text-amber-700" : undefined}>{eventLabel(e.type, e.payload)}</div>
             </li>
           ))}

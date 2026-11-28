@@ -23,6 +23,24 @@ import { InvoiceCard, type InvoiceEditor } from "../nouveau/invoice-fields";
 export const LIMITED_REASON =
   "Dossier en relance : seuls le libellé et la baisse des montants sont possibles. Une somme supplémentaire est une nouvelle créance.";
 
+/**
+ * Après une modification : le bandeau de saisie (`?saisie=`) et l'ouverture du formulaire d'ajout
+ * (`?ajout=1`) ne valent que pour l'arrivée sur la fiche ; on les retire de l'adresse.
+ */
+function useRefreshAfterEdit() {
+  const router = useRouter();
+  return () => {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("saisie") && !url.searchParams.has("ajout")) {
+      router.refresh();
+      return;
+    }
+    url.searchParams.delete("saisie");
+    url.searchParams.delete("ajout");
+    router.replace(`${url.pathname}${url.search}${url.hash}`, { scroll: false });
+  };
+}
+
 /** Bloc facture de la saisie, piloté pour une seule créance (ajout ou modification depuis la fiche). */
 function useInvoiceEditor(debtorType: DebtorType, initial: () => InvoiceDraft, today: string) {
   const [start] = useState(() => singleInvoiceDraft(debtorType, initial()));
@@ -64,7 +82,7 @@ function ClaimForm({ orgSlug, debtorType, today, initial, lock, submitLabel, new
   onSave: (claim: ReturnType<typeof invoiceToClaimEntry>) => Promise<EditActionResult>;
   onCancel: () => void;
 }) {
-  const router = useRouter();
+  const refresh = useRefreshAfterEdit();
   const { editor, invoice, submit } = useInvoiceEditor(debtorType, initial, today);
   const [result, setResult] = useState<EditActionResult>({});
   const [busy, startTransition] = useTransition();
@@ -83,7 +101,7 @@ function ClaimForm({ orgSlug, debtorType, today, initial, lock, submitLabel, new
         return;
       }
       onCancel();
-      router.refresh();
+      refresh();
     });
   };
 
@@ -130,7 +148,7 @@ export function ClaimItem({ orgSlug, claimId, claim, debtorType, policy, today, 
   orgSlug: string; claimId: string; claim: StoredClaim; debtorType: DebtorType; policy: EditPolicy; today: string;
   newDossierHref: string; children: ReactNode;
 }) {
-  const router = useRouter();
+  const refresh = useRefreshAfterEdit();
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, startTransition] = useTransition();
@@ -142,7 +160,7 @@ export function ClaimItem({ orgSlug, claimId, claim, debtorType, policy, today, 
     startTransition(async () => {
       const out = await deleteClaimAction(orgSlug, claimId);
       if (out.error) setError(out.error);
-      else router.refresh();
+      else refresh();
     });
   };
 

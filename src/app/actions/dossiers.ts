@@ -2,8 +2,9 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { APPROVAL_REQUIRED, canTransition, type DossierStatus } from "@/lib/domain/dossier-status";
+import { APPROVAL_REQUIRED, type DossierStatus } from "@/lib/domain/dossier-status";
 import { db } from "@/lib/server/db";
+import { transitionDossierStatus } from "@/lib/server/dossiers/transitions";
 import { audit, requireOrg } from "@/lib/server/tenant";
 
 const TransitionSchema = z.object({
@@ -20,27 +21,12 @@ export async function transitionDossier(formData: FormData) {
   const to = input.to as DossierStatus;
   if (APPROVAL_REQUIRED.includes(to)) ctx.assert("dossier.approve");
 
-  const dossier = await db.dossier.findFirst({ where: { id: input.dossierId, organizationId: ctx.org.id } });
+  const dossier = await db.dossier.findFirst({ where: { id: input.dossierId, organizationId: ctx.org.id }, select: { id: true, status: true } });
   if (!dossier) throw new Error("Dossier introuvable");
   const from = dossier.status as DossierStatus;
-  if (!canTransition(from, to)) throw new Error(`Transition interdite : ${from} → ${to}`);
-
-  await db.$transaction([
-    db.dossier.update({
-      where: { id: dossier.id },
-      data: { status: to, ...(to.startsWith("CLOSED_") && { closedAt: new Date(), closeReason: input.reason }) },
-    }),
-    db.dossierEvent.create({
-      data: {
-        organizationId: ctx.org.id,
-        dossierId: dossier.id,
-        type: "STATUS_CHANGED",
-        actorType: "USER",
-        actorId: ctx.user.id,
-        payload: { from, to, reason: input.reason ?? null },
-      },
-    }),
-  ]);
+  // Transition permise et, pour Prêt, dossier complet : vérifiés par le service sous verrou.
+  const result = await transitionDossierStatus({ organizationId: ctx.org.id, userId: ctx.user.id }, dossier.id, to, input.reason ?? null);
+  if (result.status === "REFUSED") throw new Error(result.message);
   await audit(ctx, "dossier.transition", { dossierId: dossier.id, from, to });
   revalidatePath(`/app/${input.orgSlug}/dossiers/${dossier.id}`);
 }

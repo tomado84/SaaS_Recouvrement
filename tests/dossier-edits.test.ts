@@ -8,6 +8,7 @@ import { ForbiddenError } from "@/lib/server/tenant";
 import { commitDossierEntry, previewDossierEntry, type EntryActor } from "@/lib/server/dossiers/entry";
 import { addClaim, deleteClaim, updateClaim, updateDebtor, updateMandantContact } from "@/lib/server/dossiers/edits";
 import { loadCompleteness } from "@/lib/server/dossiers/sync";
+import { transitionDossierStatus } from "@/lib/server/dossiers/transitions";
 import { cleanupTestData, createTestMandant, createTestOrg, createTestUser } from "./helpers/factories";
 
 const hasDb = !!process.env.DATABASE_URL;
@@ -111,7 +112,10 @@ describe.skipIf(!hasDb)("modification des dossiers", () => {
     const { dossierId } = await createDossier(actor, mandant.id);
     const r = await addClaim(actor, dossierId, invoice({ originDate: "2026-06-01", entrustedAt: "2026-09-15" }), NOW);
     expect(r.status).toBe("REFUSED");
-    if (r.status === "REFUSED") expect(r.message).toMatch(/nouveau dossier/);
+    if (r.status === "REFUSED") {
+      expect(r.message).toMatch(/nouveau dossier/);
+      expect(r.newDossier).toBe(true);
+    }
     expect(await db.claim.count({ where: { dossierId } })).toBe(1);
   });
 
@@ -122,6 +126,7 @@ describe.skipIf(!hasDb)("modification des dossiers", () => {
     const second = await createDossier(actor, mandant.id, company());
     const r = await addClaim(actor, second.dossierId, { ...inv, invoiceRef: ` ${inv.invoiceRef.toLowerCase()}` }, NOW);
     expect(r).toMatchObject({ status: "REFUSED", existingDossierId: first.dossierId });
+    if (r.status === "REFUSED") expect(r.newDossier).toBeUndefined();
   });
 
   it("ajout : refus d'une saisie invalide", async () => {
@@ -355,6 +360,42 @@ describe.skipIf(!hasDb)("modification des dossiers", () => {
     await expect(updateDebtor(other, debtorId, company(), NOW)).rejects.toBeInstanceOf(ForbiddenError);
     await expect(updateMandantContact(other, mandant.id, { name: "x", siren: null, email: null, address: PARIS }, NOW)).rejects.toBeInstanceOf(ForbiddenError);
     expect(await db.claim.count({ where: { dossierId } })).toBe(1);
+  });
+
+  // ───────── transition manuelle vers Prêt ─────────
+
+  it("transition : « Prêt » refusé tant que le dossier est incomplet", async () => {
+    const { actor, mandant } = await setup();
+    const { dossierId } = await createDossier(actor, mandant.id, company({ emails: [], address: NO_ADDRESS }));
+    expect(await statusOf(dossierId)).toBe("INCOMPLETE");
+    const r = await transitionDossierStatus(actor, dossierId, "READY", null, NOW);
+    expect(r.status).toBe("REFUSED");
+    if (r.status === "REFUSED") expect(r.message).toMatch(/ne peut pas passer à Prêt.*moyen de contact/);
+    expect(await statusOf(dossierId)).toBe("INCOMPLETE");
+    expect(await eventsOf(dossierId, "STATUS_CHANGED")).toHaveLength(1); // seulement celui de la création
+  });
+
+  it("transition : « Prêt » accepté pour un dossier complet, refusé s'il ne l'est plus", async () => {
+    const { actor, mandant } = await setup();
+    const { dossierId, debtorId } = await createDossier(actor, mandant.id);
+    await setStatus(dossierId, "ON_HOLD");
+    expect(await transitionDossierStatus(actor, dossierId, "READY", null, NOW)).toEqual({ status: "OK" });
+    expect(await statusOf(dossierId)).toBe("READY");
+    const last = (await eventsOf(dossierId, "STATUS_CHANGED")).at(-1)!;
+    expect(last).toMatchObject({ actorType: "USER", actorId: actor.userId, payload: { from: "ON_HOLD", to: "READY", reason: null } });
+
+    await setStatus(dossierId, "ON_HOLD");
+    await db.debtor.update({ where: { id: debtorId }, data: { emails: [], addressLine1: null } });
+    expect((await transitionDossierStatus(actor, dossierId, "READY", null, NOW)).status).toBe("REFUSED");
+    expect(await statusOf(dossierId)).toBe("ON_HOLD");
+  });
+
+  it("transition : refus d'une transition interdite et d'un dossier d'une autre agence", async () => {
+    const { actor, mandant } = await setup();
+    const { dossierId } = await createDossier(actor, mandant.id);
+    expect((await transitionDossierStatus(actor, dossierId, "CLOSED_PAID", null, NOW)).status).toBe("REFUSED");
+    const other = await setup();
+    await expect(transitionDossierStatus(other.actor, dossierId, "AMICABLE", null, NOW)).rejects.toBeInstanceOf(ForbiddenError);
   });
 
   it("n'émet aucun avertissement Node (requêtes séquentielles sur la transaction)", () => {

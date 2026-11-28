@@ -1,0 +1,52 @@
+import "server-only";
+import { canTransition, STATUS_LABELS, type DossierStatus } from "@/lib/domain/dossier-status";
+import { db } from "../db";
+import { ForbiddenError } from "../tenant";
+import { lockMandant, type EntryActor } from "./entry";
+import { completenessIn } from "./sync";
+
+export type TransitionResult = { status: "OK" } | { status: "REFUSED"; message: string };
+
+/**
+ * Changement de statut manuel. Les droits (dossier.write, dossier.approve) sont vérifiés par
+ * l'action. Passer à Prêt exige un dossier complet (spec §8) : sous le verrou du mandant, comme
+ * les modifications, pour ne pas croiser une écriture qui rendrait le dossier incomplet.
+ */
+export async function transitionDossierStatus(
+  actor: EntryActor,
+  dossierId: string,
+  to: DossierStatus,
+  reason: string | null = null,
+  now: Date = new Date(),
+): Promise<TransitionResult> {
+  const { organizationId } = actor;
+  const found = await db.dossier.findFirst({ where: { id: dossierId, organizationId }, select: { mandantId: true } });
+  if (!found) throw new ForbiddenError("Dossier introuvable dans cette agence.");
+
+  return db.$transaction(async (tx) => {
+    await lockMandant(tx, organizationId, found.mandantId);
+    const dossier = await tx.dossier.findFirstOrThrow({ where: { id: dossierId, organizationId } });
+    const from = dossier.status as DossierStatus;
+    if (!canTransition(from, to))
+      return { status: "REFUSED", message: `Passage impossible de « ${STATUS_LABELS[from]} » à « ${STATUS_LABELS[to] ?? to} ».` };
+    if (to === "READY") {
+      const { issues } = await completenessIn(tx, organizationId, dossierId, now);
+      if (issues.length > 0)
+        return {
+          status: "REFUSED",
+          message: `Le dossier ne peut pas passer à Prêt : ${issues.map((i) => i.message).join(" ")}`,
+        };
+    }
+    await tx.dossier.update({
+      where: { id: dossierId },
+      data: { status: to, ...(to.startsWith("CLOSED_") && { closedAt: now, closeReason: reason }) },
+    });
+    await tx.dossierEvent.create({
+      data: {
+        organizationId, dossierId, type: "STATUS_CHANGED", actorType: "USER", actorId: actor.userId,
+        payload: { from, to, reason },
+      },
+    });
+    return { status: "OK" };
+  }, { maxWait: 10_000, timeout: 20_000 });
+}

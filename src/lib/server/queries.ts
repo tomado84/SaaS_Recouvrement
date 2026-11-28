@@ -87,6 +87,14 @@ export async function listMandants(organizationId: string) {
   });
 }
 
+/** Nom (ou email) des utilisateurs auteurs d'événements du journal, par id. */
+export async function eventActorNames(events: { actorType: string; actorId: string | null }[]): Promise<Map<string, string>> {
+  const ids = [...new Set(events.flatMap((e) => (e.actorType === "USER" && e.actorId !== null ? [e.actorId] : [])))];
+  if (ids.length === 0) return new Map();
+  const users = await db.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, email: true } });
+  return new Map(users.map((u) => [u.id, u.name?.trim() || u.email]));
+}
+
 export async function getMandant(organizationId: string, id: string) {
   return db.mandant.findFirst({ where: { id, organizationId } });
 }
