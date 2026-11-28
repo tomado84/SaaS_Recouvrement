@@ -76,6 +76,32 @@ export function describeTarget(envFile: string | null, env: NodeJS.ProcessEnv = 
   ];
 }
 
+/** Hôtes de base de données considérés comme locaux (poste de développement, service CI ou conteneur « postgres »). */
+const LOCAL_DB_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1", "postgres"]);
+
+/** true si DATABASE_URL vise une base locale ; absente ou illisible → false (traitée comme distante). */
+export function isLocalDatabaseUrl(databaseUrl: string | undefined): boolean {
+  if (!databaseUrl) return false;
+  try {
+    return LOCAL_DB_HOSTS.has(new URL(databaseUrl).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Avec `--env` ou une base distante, APP_URL doit être renseignée : sinon les liens d'invitation
+ * pointeraient vers http://localhost:3000. À appeler juste après l'affichage de la cible.
+ */
+export function requireAppUrlIfRemote(argv: string[], env: NodeJS.ProcessEnv = process.env): void {
+  if (env.APP_URL?.trim()) return;
+  if (argv.includes("--env") || !isLocalDatabaseUrl(env.DATABASE_URL)) {
+    throw new AdminError(
+      "APP_URL est obligatoire avec --env ou une base distante (sinon les liens envoyés pointeraient vers http://localhost:3000).",
+    );
+  }
+}
+
 /** Valeur textuelle obligatoire. */
 export function requireString(args: Args, key: string, label: string): string {
   const value = args[key];

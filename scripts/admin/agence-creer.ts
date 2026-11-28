@@ -8,7 +8,7 @@
  * Sans BREVO_API_KEY, l'email est affiché dans la console ; le lien est toujours affiché.
  */
 import { z } from "zod";
-import { AdminError, describeTarget, loadEnv, parseArgs, requireString, run } from "./_shared";
+import { AdminError, describeTarget, loadEnv, parseArgs, requireAppUrlIfRemote, requireString, run } from "./_shared";
 
 const SLUG_RE = /^[a-z0-9-]{3,40}$/;
 
@@ -18,6 +18,7 @@ run(async () => {
   const args = parseArgs(argv);
   // Cible affichée avant toute écriture, pour vérifier qu'on vise le bon environnement.
   for (const line of describeTarget(envFile)) console.log(line);
+  requireAppUrlIfRemote(argv);
 
   // Imports après loadEnv : le client Prisma lit DATABASE_URL au chargement.
   const { db } = await import("../../src/lib/server/db");

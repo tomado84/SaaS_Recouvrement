@@ -2,7 +2,16 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { AdminError, describeDatabase, describeTarget, loadEnv, parseArgs, requireString } from "../scripts/admin/_shared";
+import {
+  AdminError,
+  describeDatabase,
+  describeTarget,
+  isLocalDatabaseUrl,
+  loadEnv,
+  parseArgs,
+  requireAppUrlIfRemote,
+  requireString,
+} from "../scripts/admin/_shared";
 
 describe("scripts d'administration : outils communs", () => {
   it("parseArgs lit les paires --clé valeur et les drapeaux", () => {
@@ -67,5 +76,25 @@ describe("loadEnv : le fichier l'emporte sur le shell", () => {
     expect(describeDatabase("postgresql://u:p@localhost/recouvrement")).toBe("localhost:5432/recouvrement");
     expect(describeDatabase(undefined)).toBe("(DATABASE_URL absente)");
     expect(describeDatabase("pas une url")).toBe("(DATABASE_URL illisible)");
+  });
+});
+
+describe("cible locale ou distante", () => {
+  it("isLocalDatabaseUrl : localhost, 127.0.0.1, ::1 et postgres sont locaux, le reste non", () => {
+    for (const host of ["localhost", "127.0.0.1", "[::1]", "postgres", "LOCALHOST"]) {
+      expect(isLocalDatabaseUrl(`postgresql://u:p@${host}:5432/db`), host).toBe(true);
+    }
+    for (const url of ["postgresql://u:p@db.preprod.example:5432/db", "postgresql://u:p@10.0.0.5/db", undefined, "", "pas une url"]) {
+      expect(isLocalDatabaseUrl(url), String(url)).toBe(false);
+    }
+  });
+
+  it("requireAppUrlIfRemote : APP_URL exigée avec --env ou une base distante", () => {
+    const local = "postgresql://u:p@localhost:5432/db";
+    const remote = "postgresql://u:p@db.preprod.example:5432/db";
+    expect(() => requireAppUrlIfRemote(["--email", "a@b.fr"], { DATABASE_URL: local })).not.toThrow();
+    expect(() => requireAppUrlIfRemote(["--env", ".env.preprod"], { DATABASE_URL: local })).toThrow(AdminError);
+    expect(() => requireAppUrlIfRemote([], { DATABASE_URL: remote, APP_URL: "  " })).toThrow(/APP_URL/);
+    expect(() => requireAppUrlIfRemote(["--env", ".env.preprod"], { DATABASE_URL: remote, APP_URL: "https://preprod.example" })).not.toThrow();
   });
 });
