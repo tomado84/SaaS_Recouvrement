@@ -9,5 +9,7 @@ export default defineConfig({
   },
   datasource: {
     url: process.env["DATABASE_URL"],
+    // Base jetable pour `prisma migrate diff --from-migrations` (CI : contrôle de dérive du schéma).
+    shadowDatabaseUrl: process.env["SHADOW_DATABASE_URL"],
   },
 });

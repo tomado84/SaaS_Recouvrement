@@ -57,11 +57,11 @@ Les congés de fin d'année (21 déc. → 1er janv.) sont absorbés par la phase
 ## Phase 1 — Socle sécurisé et import (30 nov. 2026 → 8 janv. 2027)
 
 **Sprint 1 (30 nov. → 11 déc.) — sécurité et équipe**
-- [ ] 2FA TOTP obligatoire pour le personnel (codes de secours)
-- [ ] Inscription d'une agence, création de l'organisation, invitations par email (Brevo), gestion des membres et rôles
-- [ ] Réinitialisation du mot de passe, limitation du nombre de tentatives de connexion
-- [ ] CI GitHub Actions (lint, types, tests, migrations) — *amorcée en phase 0*
-- [ ] Environnement de préproduction sur Scaleway (Postgres managé, stockage objet)
+- [x] 2FA TOTP obligatoire pour le personnel (codes de secours)
+- [x] Création d'une agence par script d'exploitation, invitations par email (Brevo), gestion des membres et rôles — *l'inscription libre d'une agence est remplacée par la création par l'exploitant + invitations (décision du 27/11)*
+- [x] Réinitialisation du mot de passe, limitation du nombre de tentatives de connexion
+- [x] CI GitHub Actions (lint, types, tests, migrations, dérive du schéma)
+- [ ] Environnement de préproduction sur Scaleway (Postgres managé, stockage objet) (en attente du compte Scaleway)
 
 **Sprint 2 (14 déc. → 8 janv., congés inclus) — import de portefeuille**
 - [ ] Import CSV/Excel : assistant de correspondance des colonnes, aperçu, détection des doublons, rapport d'erreurs téléchargeable

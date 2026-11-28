@@ -17,7 +17,7 @@ docker compose up -d
 cp .env.example .env
 ```
 
-Remplacez `SESSION_SECRET` dans `.env` (par exemple avec `openssl rand -base64 32`), puis :
+Générez `ENCRYPTION_KEY` dans `.env` (32 octets en base64, par exemple avec `openssl rand -base64 32` ou `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`), puis :
 
 ```bash
 npm install
@@ -37,6 +37,31 @@ npm run dev
 
 Ouvrez http://localhost:3000 et connectez-vous avec `gestionnaire@demo.test` (gestionnaire) ou `responsable@demo.test` (responsable, peut valider les mises en demeure), mot de passe `demo1234`. Les comptes de démonstration ont la double authentification (TOTP) activée avec le secret `JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP` : saisissez-le (ou scannez un QR code qui le contient) dans une application d'authentification pour obtenir les codes à 6 chiffres. `npm run db:seed` affiche aussi le code actuel en fin d'exécution. Après le mot de passe, la connexion demande ce code (page `/login/2fa`) ; un compte sans 2FA est d'abord conduit à son enrôlement (`/compte/2fa/activer`). Toutes les données de démonstration sont fictives.
 
+### Variables d'environnement
+
+| Variable | Rôle |
+|---|---|
+| `DATABASE_URL` | Connexion PostgreSQL |
+| `ENCRYPTION_KEY` | Clé AES-256-GCM (32 octets en base64) qui chiffre les secrets TOTP ; obligatoire |
+| `APP_URL` | URL publique de l'application, utilisée dans les liens des emails (invitation, réinitialisation) |
+| `MAIL_FROM` | Expéditeur des emails |
+| `BREVO_API_KEY` | Clé API Brevo ; facultative hors production. Sans elle, les emails (liens d'invitation et de réinitialisation) sont affichés dans la console du serveur |
+
+## Administration
+
+Le service est opéré par un exploitant : les agences ne s'inscrivent pas elles-mêmes, elles sont créées par script puis le propriétaire est invité par email. Les scripts s'exécutent sur la base visée par `.env` ; `--env <fichier>` charge un autre fichier d'environnement (il prend le pas sur les variables du shell) et chaque script affiche la base cible et `APP_URL` avant d'agir.
+
+```bash
+npm run agence:creer -- --nom "Recouvrement Martin SAS" --slug martin --email dirigeant@exemple.fr
+npm run agence:creer -- --slug martin --renvoyer          # nouvelle invitation du propriétaire
+npm run compte:reset-2fa -- --email membre@exemple.fr     # réinitialise la 2FA (aucun email envoyé)
+npm run compte:desactiver -- --email membre@exemple.fr    # bloque la connexion et révoque les sessions
+npm run compte:reactiver -- --email membre@exemple.fr
+npm run agence:creer -- --slug martin --renvoyer --env .env.preprod   # exemple avec --env
+```
+
+La réinitialisation de la 2FA par l'exploitant n'envoie pas d'email : prévenez le titulaire par un autre canal.
+
 ## Commandes
 
 | Commande | Rôle |
@@ -54,6 +79,8 @@ Ouvrez http://localhost:3000 et connectez-vous avec `gestionnaire@demo.test` (ge
 prisma/schema.prisma        Modèle de données (multi-tenant : organizationId partout)
 src/lib/domain/             Règles métier pures et testées (conformité, prescription, imputation, honoraires…)
 src/lib/server/             Accès aux données : db, session, requireOrg() (isolation), requêtes
+src/lib/server/auth/        Authentification : mots de passe, 2FA TOTP, invitations, réinitialisation, limitation de tentatives
+scripts/admin/              Scripts d'exploitation (création d'agence, comptes)
 src/app/actions/            Actions serveur (validation Zod, contrôle des droits, journal)
 src/app/app/[org]/          Écrans de l'agence
 tests/                      Tests d'intégration (isolation multi-tenant)

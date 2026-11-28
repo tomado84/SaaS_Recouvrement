@@ -22,7 +22,6 @@
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
     "bcryptjs": "^3.0.3",
-    "jose": "^6.2.18",
     "next": "16.4.6",
     "otplib": "^13.6.0",
     "pg": "^8.23.1",

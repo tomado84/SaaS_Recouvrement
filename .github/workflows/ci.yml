@@ -21,9 +21,10 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       DATABASE_URL: postgresql://recouvrement:recouvrement@localhost:5432/recouvrement?schema=public
-      SESSION_SECRET: ci-only-secret-with-at-least-32-characters
       ENCRYPTION_KEY: BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=
       APP_URL: http://localhost:3000
+      MAIL_FROM: Mandato <no-reply@mandato.test>
+      SHADOW_DATABASE_URL: postgresql://recouvrement:recouvrement@localhost:5432/recouvrement_shadow?schema=public
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -31,6 +32,12 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Créer la base shadow
+        run: psql -h localhost -U recouvrement -d recouvrement -c "CREATE DATABASE recouvrement_shadow"
+        env:
+          PGPASSWORD: recouvrement
+      - name: Contrôle de dérive du schéma (migrations vs schema.prisma)
+        run: npx prisma migrate diff --from-migrations prisma/migrations --to-schema prisma/schema.prisma --exit-code
       - run: npx prisma migrate deploy
       - run: npm run db:seed
       - run: npm run lint
