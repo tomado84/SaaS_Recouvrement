@@ -31,6 +31,8 @@ npx prisma migrate dev
 npm run db:seed
 ```
 
+Le seed efface toute la base avant d'insérer la démo : il refuse de tourner (code 1) si `NODE_ENV=production` ou si `DATABASE_URL` ne vise pas une base locale (`localhost`, `127.0.0.1`, `::1` ou le conteneur `postgres`). Aucune dérogation n'est prévue.
+
 ```bash
 npm run dev
 ```
@@ -47,9 +49,13 @@ Ouvrez http://localhost:3000 et connectez-vous avec `gestionnaire@demo.test` (ge
 | `MAIL_FROM` | Expéditeur des emails |
 | `BREVO_API_KEY` | Clé API Brevo ; facultative hors production. Sans elle, les emails (liens d'invitation et de réinitialisation) sont affichés dans la console du serveur |
 
+Ces variables sont vérifiées au démarrage du serveur (`src/instrumentation.ts`) : une `ENCRYPTION_KEY` absente ou qui n'est pas exactement 32 octets en base64 standard, ou, en production, une `APP_URL` ou une `BREVO_API_KEY` manquante, empêchent le démarrage.
+
+L'adresse IP du client (limitation des tentatives, journal de sécurité) est lue dans le premier élément de `X-Forwarded-For`, gardée seulement si elle a la forme d'une IPv4/IPv6. Le choix du proxy de confiance (quel élément croire derrière le load balancer) reste à configurer au déploiement : sans lui, l'en-tête est falsifiable.
+
 ## Administration
 
-Le service est opéré par un exploitant : les agences ne s'inscrivent pas elles-mêmes, elles sont créées par script puis le propriétaire est invité par email. Les scripts s'exécutent sur la base visée par `.env` ; `--env <fichier>` charge un autre fichier d'environnement (il prend le pas sur les variables du shell) et chaque script affiche la base cible et `APP_URL` avant d'agir.
+Le service est opéré par un exploitant : les agences ne s'inscrivent pas elles-mêmes, elles sont créées par script puis le propriétaire est invité par email. Les scripts s'exécutent sur la base visée par `.env` ; `--env <fichier>` charge un autre fichier d'environnement (il prend le pas sur les variables du shell) et chaque script affiche la base cible et `APP_URL` avant d'agir. Avec `--env`, ou dès que `DATABASE_URL` vise une base distante, `APP_URL` est obligatoire : le script s'arrête sinon (les liens d'invitation pointeraient vers `http://localhost:3000`).
 
 ```bash
 npm run agence:creer -- --nom "Recouvrement Martin SAS" --slug martin --email dirigeant@exemple.fr
@@ -71,7 +77,7 @@ La réinitialisation de la 2FA par l'exploitant n'envoie pas d'email : prévenez
 | `npm run lint` | ESLint |
 | `npm run build` | Build de production |
 | `npm run db:migrate` | Nouvelle migration Prisma |
-| `npm run db:seed` | Recharge les données de démonstration (efface la base) |
+| `npm run db:seed` | Recharge les données de démonstration (efface la base ; base locale uniquement, jamais en production) |
 
 ## Architecture
 

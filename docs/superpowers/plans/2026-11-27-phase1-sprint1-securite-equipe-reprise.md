@@ -15,12 +15,13 @@
 | 6 Limitation des tentatives | ✅ relue | `e74a1b4` |
 | 7 Module mail (console / Brevo) | ✅ relue | `f276df1` |
 | 8 Connexion en deux étapes et enrôlement | ✅ relue (1 correction) + vérifiée au navigateur | `2aba935`, `d232e91` |
-| 9 Invitations et `agence:creer` | ⏳ à faire | |
-| 10 Mot de passe oublié et Mon compte | ⏳ | |
-| 11 Écran Équipe | ⏳ | |
-| 12 Scripts d'administration | ⏳ | |
-| 13 CI, documentation, vérification finale | ⏳ | |
-| Revue finale de la branche + passe de corrections mineures | ⏳ | |
+| 9 Invitations et `agence:creer` | ✅ | `2d18e97`, `cceecab` |
+| 10 Mot de passe oublié et Mon compte | ✅ | `dc90a53`, `2fa26f0` |
+| 11 Écran Équipe | ✅ | `112a33a` |
+| 12 Scripts d'administration | ✅ | `73e083c` |
+| 13 CI, documentation, vérification finale | ✅ | `fc3777f` |
+| Revue finale de la branche : corrections | ✅ (voir ci-dessous) | `4ea8714` … dernier commit de la passe |
+| Passe de corrections mineures (liste plus bas) | ⏳ | |
 
 État vérifié à l'arrêt : 103 tests verts, typecheck, lint et build OK. Connexion `responsable@demo.test` → `/login/2fa` → code TOTP → tableau de bord vérifiée dans le navigateur.
 
@@ -45,12 +46,20 @@ Elles complètent ou modifient le plan ; elles priment sur son texte quand ils d
 - **Tests** : les fichiers s'exécutent en série (`fileParallelism: false`) ; les données de test utilisent des agences `test-*` et des emails `@test.invalid`, nettoyés par `cleanupTestData()`.
 - **Pas de navigateur pour les sous-agents** : les vérifications manuelles du plan sont faites par la session principale (dans le navigateur intégré).
 
+## Corrections de la revue finale (appliquées)
+
+- Invitations : un ADMIN ne peut plus annuler ni rétrograder une invitation OWNER/ADMIN en réinvitant la même adresse ; chaque invitation remplacée (réinvitation, « Renvoyer », `agence:creer --renvoyer`) est auditée `invitation.revoked` (`replacedBy`).
+- Démarrage : `src/instrumentation.ts` vérifie `ENCRYPTION_KEY` (base64 strict, 32 octets), `APP_URL` et la configuration email (Brevo obligatoire en production) ; rien n'est vérifié pendant `next build`.
+- Sessions : révocation dans la même transaction que la réinitialisation de la 2FA (agence et exploitant), du mot de passe (oubli et changement), la désactivation du compte et le retrait de la dernière agence (`revokeAllSessions(userId, except?, now?, tx?)`).
+- `markMfaVerifiedAndRotate` refuse un compte désactivé et une session inactive ; `endSession` révoque par `tokenHash` (`revokeSessionByToken`), même une session expirée.
+- `crypto.ts` : IV de 12 octets et étiquette de 16 octets exigés (`authTagLength: 16`).
+- IP client : `normalizeIp` (forme IPv4/IPv6, 45 caractères au plus) ; le proxy de confiance reste un point ouvert (ci-dessous).
+- Seed : refusé en production et hors base locale (`localhost`, `127.0.0.1`, `::1`, `postgres`), sans dérogation.
+- Scripts d'administration : `APP_URL` obligatoire avec `--env` ou une base distante.
+
 ## Corrections mineures à traiter lors de la passe finale
 
 Priorité haute (sécurité, défense en profondeur) :
-- `markMfaVerifiedAndRotate` : revérifier `disabledAt` et l'inactivité, comme `findSession`.
-- `endSession` : révoquer directement par `tokenHash` (même une session déjà expirée).
-- `crypto.ts` : `authTagLength: 16` et contrôle de la longueur de l'IV au déchiffrement ; contrôle strict du base64 de `ENCRYPTION_KEY`.
 - `mail.ts` : n'accepter que des liens `http(s)` ; retirer CR/LF du sujet.
 - `verifySecondFactor` : refuser une session déjà validée ; `submitMfa` : gérer proprement l'échec de `completeMfa`.
 - Connexion : vérifier la clé IP avant d'incrémenter la clé email.
@@ -65,7 +74,7 @@ Qualité et tests :
 
 ## Points ouverts hors code
 
-- **IP client** : lue dans le premier élément de `x-forwarded-for`, falsifiable sans proxy de confiance. À fixer au déploiement Scaleway (spec : « à confirmer au déploiement »).
+- **IP client** : lue dans le premier élément de `x-forwarded-for` (forme IPv4/IPv6 contrôlée par `normalizeIp`), mais falsifiable sans proxy de confiance. Le choix du proxy de confiance (quel élément de la chaîne croire) est à configurer au déploiement Scaleway (spec : « à confirmer au déploiement »).
 - **Avertissement Next en développement** sur les pages d'agence (« `connection()` hors `<Suspense>` ») : c'est la dette déjà inscrite dans la ROADMAP (passage au streaming en phase 2). Les pages fonctionnent.
 - **À faire par Tomas** : comptes Brevo (clé API, domaine d'envoi) et Scaleway (préproduction), choix du domaine de préproduction.
 
