@@ -45,6 +45,18 @@ describe("crypto", () => {
     expect(() => decrypt([iv, tag, flipped].join("."))).toThrow();
   });
 
+  it("decrypt refuse une étiquette d'authentification tronquée", () => {
+    const [iv, tag, cipher] = encrypt("JBSWY3DPEHPK3PXP").split(".");
+    const short = Buffer.from(tag, "base64url").subarray(0, 4).toString("base64url");
+    expect(() => decrypt([iv, short, cipher].join("."))).toThrow("Données chiffrées invalides");
+  });
+
+  it("decrypt refuse un vecteur d'initialisation qui ne fait pas 12 octets", () => {
+    const [iv, tag, cipher] = encrypt("JBSWY3DPEHPK3PXP").split(".");
+    const longIv = Buffer.concat([Buffer.from(iv, "base64url"), Buffer.alloc(4)]).toString("base64url");
+    expect(() => decrypt([longIv, tag, cipher].join("."))).toThrow("Données chiffrées invalides");
+  });
+
   it("getEncryptionKey refuse une clé invalide", () => {
     process.env.ENCRYPTION_KEY = "trop-court";
     expect(() => getEncryptionKey()).toThrow(
