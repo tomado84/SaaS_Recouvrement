@@ -93,7 +93,7 @@ export function isLocalDatabaseUrl(databaseUrl: string | undefined): boolean {
  * Avec `--env` ou une base distante, APP_URL doit être renseignée : sinon les liens d'invitation
  * pointeraient vers http://localhost:3000. À appeler juste après l'affichage de la cible.
  */
-export function requireAppUrlIfRemote(argv: string[], env: NodeJS.ProcessEnv = process.env): void {
+export function requireAppUrlIfRemote(argv: string[], env: Record<string, string | undefined> = process.env): void {
   if (env.APP_URL?.trim()) return;
   if (argv.includes("--env") || !isLocalDatabaseUrl(env.DATABASE_URL)) {
     throw new AdminError(

@@ -5,7 +5,7 @@ import { isLocalDatabaseUrl } from "../scripts/admin/_shared";
  * sur une base locale (localhost, 127.0.0.1, ::1 ou le conteneur « postgres »). Pas de dérogation.
  * Renvoie le message d'erreur à afficher, ou null si le seed peut tourner.
  */
-export function seedGuardError(env: NodeJS.ProcessEnv = process.env): string | null {
+export function seedGuardError(env: Record<string, string | undefined> = process.env): string | null {
   if (env.NODE_ENV === "production") {
     return "Seed refusé : NODE_ENV=production. Le seed efface toutes les données, il est réservé au développement.";
   }
