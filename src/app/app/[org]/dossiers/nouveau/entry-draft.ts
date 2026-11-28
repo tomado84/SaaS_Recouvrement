@@ -162,15 +162,33 @@ const orNull = (s: string) => (s.trim() === "" ? null : s.trim());
 const centsToInput = (cents: number) => `${Math.floor(cents / 100)},${String(cents % 100).padStart(2, "0")}`;
 const EmailSchema = z.email();
 
+function mandantErrors(draft: EntryDraft, errors: Record<string, string>) {
+  if (draft.mandantId === "") errors["mandantId"] = "Choisissez le mandant.";
+}
+
 function debtorErrors(draft: EntryDraft, errors: Record<string, string>) {
   const d = draft.debtor;
-  if (draft.mandantId === "") errors["mandantId"] = "Choisissez le mandant.";
   if (d.name.trim() === "") errors["debtor.name"] = "Le nom ou la raison sociale est obligatoire.";
   else if (d.name.trim().length > 200) errors["debtor.name"] = "200 caractères au maximum.";
   if (d.type === "COMPANY" && d.siren.trim() !== "" && !/^\d{9}$/.test(normalizeSiren(d.siren)))
     errors["debtor.siren"] = "Le SIREN comporte 9 chiffres.";
   const badEmail = splitList(d.emails).find((e) => !EmailSchema.safeParse(e).success);
   if (badEmail !== undefined) errors["debtor.emails"] = `Email invalide : ${badEmail}`;
+}
+
+function invoicesErrors(draft: EntryDraft, errors: Record<string, string>) {
+  draft.invoices.forEach((inv, i) => {
+    const p = `invoices.${i}`;
+    if (normalizeRefKey(inv.invoiceRef) === null) errors[`${p}.invoiceRef`] = "Le numéro de facture est obligatoire.";
+    if (parseDateOnly(inv.originDate) === null) errors[`${p}.originDate`] = "Date d'exigibilité obligatoire.";
+    if (parseDateOnly(inv.entrustedAt) === null) errors[`${p}.entrustedAt`] = "Date de prise en charge obligatoire.";
+    inv.lines.forEach((l, j) => {
+      const amount = parseAmountCents(l.amount);
+      if (!amount.ok) errors[`${p}.lines.${j}.amount`] = amount.reason;
+      const allowed = checkComponent(l.component, { debtorType: draft.debtor.type, hasEnforceableTitle: inv.hasEnforceableTitle });
+      if (!allowed.ok) errors[`${p}.lines.${j}.component`] = allowed.reason;
+    });
+  });
 }
 
 function buildDebtor(d: DebtorDraft): DossierEntryInput["debtor"] {
@@ -206,6 +224,17 @@ function buildInvoices(draft: EntryDraft): DossierEntryInput["invoices"] {
   }));
 }
 
+export type WizardStep = 1 | 2 | 3 | 4;
+
+/** Erreurs du seul bloc de l'étape (mêmes clés et messages que `draftToInput`) ; l'étape 4 n'en a pas en propre. */
+export function stepErrors(draft: EntryDraft, step: WizardStep): Record<string, string> {
+  const errors: Record<string, string> = {};
+  if (step === 1) mandantErrors(draft, errors);
+  else if (step === 2) debtorErrors(draft, errors);
+  else if (step === 3) invoicesErrors(draft, errors);
+  return errors;
+}
+
 /**
  * Brouillon → saisie envoyée au serveur. Les erreurs sont indexées par chemin de champ
  * (`debtor.name`, `invoices.0.lines.1.amount`…) pour s'afficher sous chaque champ. Le serveur
@@ -213,19 +242,9 @@ function buildInvoices(draft: EntryDraft): DossierEntryInput["invoices"] {
  */
 export function draftToInput(draft: EntryDraft): { ok: true; input: DossierEntryInput } | { ok: false; fieldErrors: Record<string, string> } {
   const errors: Record<string, string> = {};
+  mandantErrors(draft, errors);
   debtorErrors(draft, errors);
-  draft.invoices.forEach((inv, i) => {
-    const p = `invoices.${i}`;
-    if (normalizeRefKey(inv.invoiceRef) === null) errors[`${p}.invoiceRef`] = "Le numéro de facture est obligatoire.";
-    if (parseDateOnly(inv.originDate) === null) errors[`${p}.originDate`] = "Date d'exigibilité obligatoire.";
-    if (parseDateOnly(inv.entrustedAt) === null) errors[`${p}.entrustedAt`] = "Date de prise en charge obligatoire.";
-    inv.lines.forEach((l, j) => {
-      const amount = parseAmountCents(l.amount);
-      if (!amount.ok) errors[`${p}.lines.${j}.amount`] = amount.reason;
-      const allowed = checkComponent(l.component, { debtorType: draft.debtor.type, hasEnforceableTitle: inv.hasEnforceableTitle });
-      if (!allowed.ok) errors[`${p}.lines.${j}.component`] = allowed.reason;
-    });
-  });
+  invoicesErrors(draft, errors);
   if (Object.keys(errors).length > 0) return { ok: false, fieldErrors: errors };
 
   const input = { mandantId: draft.mandantId, debtor: buildDebtor(draft.debtor), invoices: buildInvoices(draft) };

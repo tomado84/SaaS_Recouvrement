@@ -16,9 +16,11 @@ import {
   type EntryMode,
   type InvoiceDraft,
   type MandantOption,
+  type WizardStep,
   visibleDebtorInfo,
 } from "./entry-draft";
 import { EntryForm } from "./entry-form";
+import { EntryWizard } from "./entry-wizard";
 
 /** `key` : empreinte (draftKey) du brouillon vérifié ; `draft` sert à l'affichage facture par facture. */
 export type EntryReviewState = { draft: EntryDraft; key: string; preview: EntryPreview; dossierConventions: Record<string, string> };
@@ -192,6 +194,8 @@ export function EntryShell({ orgSlug, today, mandants, initialMode }: {
 }) {
   const [mode, setMode] = useState<EntryMode>(initialMode);
   const entry = useEntryController(orgSlug, today, mandants);
+  // L'étape vit ici : passer en mode formulaire démonte l'assistant sans perdre où l'on en était.
+  const [step, setStep] = useState<WizardStep>(1);
 
   const select = (m: EntryMode) => {
     setMode(m);
@@ -213,9 +217,7 @@ export function EntryShell({ orgSlug, today, mandants, initialMode }: {
           </button>
         ))}
       </div>
-      {/* Tâche 8 : l'assistant pas à pas (mêmes blocs, même brouillon). D'ici là, le formulaire est affiché dans les deux modes. */}
-      {mode === "assistant" && <p className="text-sm text-slate-500">L’assistant pas à pas sera bientôt disponible ; la saisie se fait sur une seule page.</p>}
-      <EntryForm entry={entry} />
+      {mode === "assistant" ? <EntryWizard entry={entry} step={step} onStep={setStep} /> : <EntryForm entry={entry} />}
     </div>
   );
 }

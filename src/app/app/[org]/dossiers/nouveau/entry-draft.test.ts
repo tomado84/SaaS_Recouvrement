@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DossierEntrySchema } from "@/lib/domain/dossier-entry-schema";
-import { draftKey, draftToInput, draftToProbe, emptyDraft, entryReducer, visibleDebtorInfo, type EntryAction, type EntryDraft } from "./entry-draft";
+import { draftKey, draftToInput, draftToProbe, emptyDraft, entryReducer, stepErrors, visibleDebtorInfo, type EntryAction, type EntryDraft } from "./entry-draft";
 
 const TODAY = "2026-11-28";
 
@@ -140,5 +140,39 @@ describe("visibleDebtorInfo", () => {
 
   it("masque les débiteurs refusés", () => {
     expect(visibleDebtorInfo(info, filledDraft(), ["d1"])?.proposals).toEqual([{ debtorId: "d2" }]);
+  });
+});
+
+describe("stepErrors", () => {
+  it("étape 1 : seulement l'erreur de mandant", () => {
+    expect(Object.keys(stepErrors(emptyDraft(TODAY), 1))).toEqual(["mandantId"]);
+  });
+
+  it("étape 2 : erreurs du débiteur, aucune clé de facture ni de mandant", () => {
+    const d = entryReducer(emptyDraft(TODAY), { type: "setMandant", mandantId: "m1" });
+    const keys = Object.keys(stepErrors(d, 2));
+    expect(keys).toContain("debtor.name");
+    expect(keys.some((k) => k.startsWith("invoices.") || k === "mandantId")).toBe(false);
+  });
+
+  it("étape 3 : erreurs des factures seulement ; étape 4 : aucune erreur propre", () => {
+    const keys = Object.keys(stepErrors(emptyDraft(TODAY), 3));
+    expect(keys.length).toBeGreaterThan(0);
+    expect(keys.every((k) => k.startsWith("invoices."))).toBe(true);
+    expect(stepErrors(emptyDraft(TODAY), 4)).toEqual({});
+  });
+
+  it("l'union des étapes 1 à 3 égale les erreurs de draftToInput", () => {
+    for (const d of [emptyDraft(TODAY), entryReducer(emptyDraft(TODAY), { type: "setMandant", mandantId: "m1" })]) {
+      const res = draftToInput(d);
+      expect(res.ok).toBe(false);
+      if (res.ok) return;
+      expect({ ...stepErrors(d, 1), ...stepErrors(d, 2), ...stepErrors(d, 3) }).toEqual(res.fieldErrors);
+    }
+  });
+
+  it("un brouillon valide n'a aucune erreur d'étape", () => {
+    const d = filledDraft();
+    for (const s of [1, 2, 3, 4] as const) expect(stepErrors(d, s)).toEqual({});
   });
 });
