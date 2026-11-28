@@ -1,0 +1,333 @@
+import "server-only";
+import { createHash } from "node:crypto";
+import { Prisma } from "@/generated/prisma/client";
+import { normalizeEmail } from "@/lib/domain/auth-rules";
+import {
+  validateEntryInvoices,
+  type DebtorEntry,
+  type DossierEntryInput,
+} from "@/lib/domain/dossier-entry-schema";
+import {
+  applicableConventions,
+  decideAttachment,
+  matchDebtor,
+  planEntry,
+  type AttachmentAlert,
+  type ConventionLite,
+  type DebtorKeys,
+  type DebtorMatchRule,
+  type EntryPlan,
+  type InvoiceDecisionInput,
+} from "@/lib/domain/dossier-grouping";
+import { isClosed, type DossierStatus } from "@/lib/domain/dossier-status";
+import {
+  addressKey,
+  normalizeName,
+  normalizePhone,
+  normalizeRefKey,
+  normalizeSiren,
+  parseAmountCents,
+  parseDateOnly,
+} from "@/lib/domain/normalize";
+import { db } from "../db";
+import { ForbiddenError } from "../tenant";
+import { nextDossierReference } from "./reference";
+import { syncCompleteness } from "./sync";
+
+/**
+ * Point d'écriture UNIQUE des saisies de dossier (saisie manuelle, plus tard import) : aperçu, puis
+ * enregistrement dans une transaction sous verrou par mandant. Sous le verrou, l'aperçu est
+ * entièrement recalculé ; s'il diffère de ce que le gestionnaire a confirmé (empreinte), rien n'est
+ * écrit. L'audit (`audit()`) reste dans la couche action.
+ */
+
+type Tx = Prisma.TransactionClient;
+
+export type EntryActor = { organizationId: string; userId: string };
+export type DebtorProposal = {
+  debtorId: string; rule: DebtorMatchRule; name: string;
+  dossiers: { id: string; reference: string; status: DossierStatus }[];
+};
+export type EntryPreview = {
+  debtorProposals: DebtorProposal[];
+  invoiceErrors: { index: number; messages: string[] }[];
+  plan: EntryPlan;
+  references: Record<string, string>;
+  fingerprint: string;
+};
+export type EntryResult =
+  | { status: "OK"; dossiers: { dossierId: string; reference: string; created: boolean; invoiceRefs: string[]; alerts: AttachmentAlert[] }[] }
+  | { status: "CHANGED"; preview: EntryPreview }
+  | { status: "INVALID"; preview: EntryPreview };
+
+// ───────────── Débiteur ─────────────
+
+type DebtorFields = {
+  type: "COMPANY" | "CONSUMER"; name: string; siren: string | null; clientRef: string | null; clientRefKey: string | null;
+  emails: string[]; phones: string[];
+  addressLine1: string | null; addressLine2: string | null; postalCode: string | null; city: string | null; country: string;
+};
+
+const trimOrNull = (s: string | null | undefined): string | null => {
+  const t = (s ?? "").trim();
+  return t === "" ? null : t;
+};
+const uniq = (xs: string[]) => [...new Set(xs)];
+
+/** Champs du débiteur tels qu'ils seront enregistrés. */
+function debtorFields(d: DebtorEntry): DebtorFields {
+  const clientRef = trimOrNull(d.clientRef);
+  const siren = d.type === "COMPANY" ? trimOrNull(d.siren) : null;
+  return {
+    type: d.type,
+    name: d.name.trim(),
+    siren: siren === null ? null : normalizeSiren(siren),
+    clientRef,
+    clientRefKey: clientRef === null ? null : normalizeRefKey(clientRef),
+    emails: uniq(d.emails.map(normalizeEmail).filter((e) => e !== "")),
+    phones: uniq(d.phones.map((p) => p.trim()).filter((p) => p !== "")),
+    addressLine1: trimOrNull(d.address.addressLine1),
+    addressLine2: trimOrNull(d.address.addressLine2),
+    postalCode: trimOrNull(d.address.postalCode),
+    city: trimOrNull(d.address.city),
+    country: trimOrNull(d.address.country) ?? "FR",
+  };
+}
+
+function snapshot(d: DebtorFields): DebtorFields {
+  return {
+    type: d.type, name: d.name, siren: d.siren, clientRef: d.clientRef, clientRefKey: d.clientRefKey,
+    emails: d.emails, phones: d.phones, addressLine1: d.addressLine1, addressLine2: d.addressLine2,
+    postalCode: d.postalCode, city: d.city, country: d.country,
+  };
+}
+
+function keysOf(d: DebtorFields): DebtorKeys {
+  return {
+    type: d.type,
+    nameKey: normalizeName(d.name),
+    clientRefKey: d.clientRefKey,
+    siren: d.siren,
+    emailKeys: d.emails.map(normalizeEmail),
+    phoneKeys: d.phones.map(normalizePhone).filter((p) => p !== ""),
+    addressKey: addressKey(d),
+  };
+}
+
+// ───────────── Empreinte ─────────────
+
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * Empreinte de ce que le gestionnaire confirme : débiteur retenu, plan, et aussi les débiteurs
+ * proposés (sans quoi un débiteur créé entre l'aperçu et l'enregistrement passerait inaperçu).
+ */
+function fingerprintOf(debtorId: string | null, proposals: DebtorProposal[], plan: EntryPlan): string {
+  const json = stableStringify({ debtorId, proposals: proposals.map((p) => ({ debtorId: p.debtorId, rule: p.rule })), plan });
+  return createHash("sha256").update(json).digest("hex");
+}
+
+// ───────────── Aperçu ─────────────
+
+type DossierRow = { id: string; reference: string; status: DossierStatus; conventionId: string; openedAt: Date };
+type PreviewContext = { preview: EntryPreview; existing: (DebtorFields & { id: string }) | null; dossiers: DossierRow[] };
+
+const DOSSIER_SELECT = { id: true, reference: true, status: true, conventionId: true, openedAt: true } as const;
+const DOSSIER_ORDER = [{ openedAt: "desc" as const }, { id: "asc" as const }];
+
+async function computePreview(client: Tx, organizationId: string, input: DossierEntryInput, now: Date): Promise<PreviewContext> {
+  const { mandantId } = input;
+  const mandant = await client.mandant.findFirst({ where: { id: mandantId, organizationId }, select: { id: true } });
+  if (!mandant) throw new ForbiddenError("Mandant introuvable dans cette agence.");
+
+  const fields = debtorFields(input.debtor);
+  let existing: PreviewContext["existing"] = null;
+  const debtorProposals: DebtorProposal[] = [];
+
+  if (input.debtor.existingDebtorId !== undefined) {
+    existing = await client.debtor.findFirst({ where: { id: input.debtor.existingDebtorId, organizationId, mandantId } });
+    if (!existing) throw new ForbiddenError("Débiteur introuvable chez ce mandant.");
+  } else {
+    const candidates = await client.debtor.findMany({
+      where: { organizationId, mandantId, type: fields.type },
+      include: { dossiers: { where: { organizationId, mandantId }, select: DOSSIER_SELECT, orderBy: DOSSIER_ORDER } },
+      orderBy: { id: "asc" },
+    });
+    const byId = new Map(candidates.map((c) => [c.id, c]));
+    for (const m of matchDebtor(keysOf(fields), candidates.map((c) => ({ id: c.id, ...keysOf(c) })))) {
+      const c = byId.get(m.debtorId)!;
+      debtorProposals.push({
+        debtorId: c.id, rule: m.rule, name: c.name,
+        dossiers: c.dossiers.map((d) => ({ id: d.id, reference: d.reference, status: d.status })),
+      });
+    }
+  }
+
+  const dossiers: DossierRow[] = existing
+    ? await client.dossier.findMany({ where: { organizationId, mandantId, debtorId: existing.id }, select: DOSSIER_SELECT, orderBy: DOSSIER_ORDER })
+    : [];
+
+  // Erreurs de saisie, puis factures déjà confiées à ce mandant (quel que soit le statut du dossier).
+  const errors = new Map<number, string[]>();
+  for (const e of validateEntryInvoices(input, now)) errors.set(e.index, [...e.messages]);
+  const keys = input.invoices.map((inv) => normalizeRefKey(inv.invoiceRef));
+  const known = await client.claim.findMany({
+    where: { organizationId, mandantId, invoiceKey: { in: keys.filter((k): k is string => k !== null) } },
+    select: { invoiceKey: true, dossier: { select: { reference: true } } },
+  });
+  const knownRef = new Map(known.map((c) => [c.invoiceKey, c.dossier.reference]));
+  keys.forEach((key, index) => {
+    const ref = key === null ? undefined : knownRef.get(key);
+    if (ref !== undefined) errors.set(index, [...(errors.get(index) ?? []), `Facture déjà confiée (dossier ${ref})`]);
+  });
+  const invoiceErrors = [...errors.entries()].sort(([a], [b]) => a - b).map(([index, messages]) => ({ index, messages }));
+
+  let plan: EntryPlan = { targets: [], pending: [], rejected: [] };
+  if (invoiceErrors.length === 0) {
+    const conventions: ConventionLite[] = await client.convention.findMany({
+      where: { organizationId, mandantId },
+      select: { id: true, validFrom: true, validTo: true, debtorScope: true, oneDossierPerClaim: true },
+      orderBy: { id: "asc" },
+    });
+    const lite = dossiers.map((d) => ({ id: d.id, status: d.status, conventionId: d.conventionId, openedAt: d.openedAt }));
+    const decisions: InvoiceDecisionInput[] = input.invoices.map((inv, i) => ({
+      invoiceKey: keys[i]!, // validé : numéro non vide
+      decision: decideAttachment(lite, applicableConventions(conventions, parseDateOnly(inv.entrustedAt)!, fields.type)),
+      chosenConventionId: inv.chosenConventionId,
+      chosenDossierId: inv.chosenDossierId,
+    }));
+    plan = planEntry(decisions, conventions);
+  }
+
+  const references: Record<string, string> = {};
+  for (const d of dossiers) references[d.id] = d.reference;
+  for (const p of debtorProposals) for (const d of p.dossiers) references[d.id] = d.reference;
+
+  const fingerprint = fingerprintOf(existing?.id ?? null, debtorProposals, plan);
+  return { preview: { debtorProposals, invoiceErrors, plan, references, fingerprint }, existing, dossiers };
+}
+
+export async function previewDossierEntry(organizationId: string, input: DossierEntryInput, now: Date = new Date()): Promise<EntryPreview> {
+  return (await computePreview(db, organizationId, input, now)).preview;
+}
+
+// ───────────── Enregistrement ─────────────
+
+/** Verrou transactionnel par mandant : les saisies d'un même mandant s'exécutent l'une après l'autre. */
+export async function lockMandant(tx: Tx, organizationId: string, mandantId: string): Promise<void> {
+  const key = `${organizationId}:${mandantId}`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  return err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002";
+}
+
+export async function commitDossierEntry(
+  actor: EntryActor,
+  input: DossierEntryInput,
+  expectedFingerprint: string,
+  now: Date = new Date(),
+): Promise<EntryResult> {
+  const { organizationId, userId } = actor;
+  try {
+    return await db.$transaction(
+      async (tx) => {
+        await lockMandant(tx, organizationId, input.mandantId);
+        const { preview, existing, dossiers } = await computePreview(tx, organizationId, input, now);
+        if (preview.fingerprint !== expectedFingerprint) return { status: "CHANGED", preview };
+        const { plan } = preview;
+        if (preview.invoiceErrors.length > 0 || plan.pending.length > 0 || plan.rejected.length > 0) return { status: "INVALID", preview };
+
+        const userEvent = (dossierId: string, type: string, payload: Prisma.InputJsonValue) =>
+          tx.dossierEvent.create({ data: { organizationId, dossierId, type, actorType: "USER", actorId: userId, payload } });
+        const touched = new Set<string>();
+
+        // Débiteur : création, ou mise à jour journalisée sur chacun de ses dossiers ouverts.
+        const fields = debtorFields(input.debtor);
+        let debtorId: string;
+        if (existing) {
+          debtorId = existing.id;
+          const before = snapshot(existing);
+          const after = snapshot(fields);
+          if (stableStringify(before) !== stableStringify(after)) {
+            await tx.debtor.update({ where: { id: debtorId }, data: after });
+            for (const d of dossiers.filter((x) => !isClosed(x.status))) {
+              await userEvent(d.id, "DEBTOR_UPDATED", { before, after });
+              touched.add(d.id);
+            }
+          }
+        } else {
+          debtorId = (await tx.debtor.create({ data: { organizationId, mandantId: input.mandantId, ...fields }, select: { id: true } })).id;
+        }
+
+        const invoiceByKey = new Map(input.invoices.map((inv) => [normalizeRefKey(inv.invoiceRef)!, inv]));
+        const result: Extract<EntryResult, { status: "OK" }>["dossiers"] = [];
+
+        for (const target of plan.targets) {
+          let dossierId: string;
+          let reference: string;
+          if (target.kind === "NEW") {
+            reference = await nextDossierReference(tx, organizationId, now);
+            dossierId = (await tx.dossier.create({
+              data: {
+                organizationId, mandantId: input.mandantId, conventionId: target.conventionId, debtorId,
+                reference, status: "IMPORTED", openedAt: now,
+              },
+              select: { id: true },
+            })).id;
+            await userEvent(dossierId, "DOSSIER_CREATED", { reference });
+          } else {
+            dossierId = target.dossierId;
+            reference = preview.references[dossierId];
+          }
+
+          const invoiceRefs: string[] = [];
+          for (const key of target.invoiceKeys) {
+            const inv = invoiceByKey.get(key)!;
+            const invoiceRef = inv.invoiceRef.trim();
+            await tx.claim.create({
+              data: {
+                organizationId, dossierId, mandantId: input.mandantId, invoiceRef, invoiceKey: key,
+                label: inv.label.trim(),
+                originDate: parseDateOnly(inv.originDate)!,
+                entrustedAt: parseDateOnly(inv.entrustedAt)!,
+                hasEnforceableTitle: inv.hasEnforceableTitle,
+                lines: {
+                  create: inv.lines.map((l) => {
+                    const amount = parseAmountCents(l.amount);
+                    if (!amount.ok) throw new Error("Montant non validé"); // exclu par validateEntryInvoices
+                    return { component: l.component, amount: amount.cents };
+                  }),
+                },
+              },
+            });
+            await userEvent(dossierId, "CLAIM_ADDED", { invoiceRef, reason: target.kind === "NEW" ? "NEW" : "ATTACHED" });
+            invoiceRefs.push(invoiceRef);
+          }
+          for (const code of target.alerts) await userEvent(dossierId, "ALERT", { code });
+
+          touched.add(dossierId);
+          result.push({ dossierId, reference, created: target.kind === "NEW", invoiceRefs, alerts: target.alerts });
+        }
+
+        for (const dossierId of touched) await syncCompleteness(tx, organizationId, dossierId, now);
+        return { status: "OK", dossiers: result };
+      },
+      { maxWait: 10_000, timeout: 20_000 },
+    );
+  } catch (err) {
+    // Dernier filet : contraintes d'unicité (code client, SIREN, facture par mandant).
+    if (isUniqueViolation(err)) return { status: "INVALID", preview: await previewDossierEntry(organizationId, input, now) };
+    throw err;
+  }
+}

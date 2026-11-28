@@ -1,0 +1,351 @@
+import "dotenv/config";
+import { randomBytes } from "node:crypto";
+import { afterAll, describe, expect, it } from "vitest";
+import type { DossierEntryInput, DebtorEntry, ClaimEntry } from "@/lib/domain/dossier-entry-schema";
+import type { DossierStatus } from "@/lib/domain/dossier-status";
+import { db } from "@/lib/server/db";
+import { ForbiddenError } from "@/lib/server/tenant";
+import { commitDossierEntry, previewDossierEntry, type EntryActor } from "@/lib/server/dossiers/entry";
+import { cleanupTestData, createTestMandant, createTestOrg, createTestUser } from "./helpers/factories";
+
+const hasDb = !!process.env.DATABASE_URL;
+const rnd = () => randomBytes(4).toString("hex");
+const NOW = new Date("2026-11-28T10:00:00.000Z");
+
+const NO_ADDRESS = { addressLine1: null, addressLine2: null, postalCode: null, city: null, country: "FR" };
+
+function company(opts: Partial<DebtorEntry> = {}): DebtorEntry {
+  return {
+    type: "COMPANY",
+    name: "Boulangerie Martin",
+    clientRef: `C-${rnd()}`,
+    emails: ["compta@test.invalid"],
+    phones: [],
+    address: { addressLine1: "3 rue des Lilas", addressLine2: null, postalCode: "69001", city: "Lyon", country: "FR" },
+    ...opts,
+  };
+}
+
+function invoice(opts: Partial<ClaimEntry> = {}): ClaimEntry {
+  return {
+    invoiceRef: `F-${rnd()}`,
+    label: "Facture de prestations",
+    originDate: "2026-06-01",
+    entrustedAt: "2026-11-01",
+    hasEnforceableTitle: false,
+    lines: [{ component: "PRINCIPAL", amount: "1 234,56" }],
+    ...opts,
+  };
+}
+
+const entry = (mandantId: string, debtor: DebtorEntry, invoices: ClaimEntry[]): DossierEntryInput => ({ mandantId, debtor, invoices });
+
+async function setup(opts: Parameters<typeof createTestMandant>[1] = {}) {
+  const org = await createTestOrg();
+  const { user } = await createTestUser({ orgId: org.id, role: "AGENT" });
+  const { mandant, convention } = await createTestMandant(org.id, opts);
+  const actor: EntryActor = { organizationId: org.id, userId: user.id };
+  return { org, user, mandant, convention, actor };
+}
+
+/** Aperçu puis enregistrement avec l'empreinte de l'aperçu. */
+async function previewAndCommit(actor: EntryActor, input: DossierEntryInput) {
+  const preview = await previewDossierEntry(actor.organizationId, input, NOW);
+  return commitDossierEntry(actor, input, preview.fingerprint, NOW);
+}
+
+async function okResult(actor: EntryActor, input: DossierEntryInput) {
+  const r = await previewAndCommit(actor, input);
+  if (r.status !== "OK") throw new Error(`attendu OK, reçu ${r.status} : ${JSON.stringify(r.preview)}`);
+  return r;
+}
+
+async function setStatus(dossierId: string, status: DossierStatus) {
+  await db.dossier.update({ where: { id: dossierId }, data: { status } });
+}
+
+const eventsOf = (dossierId: string) => db.dossierEvent.findMany({ where: { dossierId }, orderBy: { createdAt: "asc" } });
+
+/**
+ * Ouvre deux connexions du pool avant un test concurrent : sinon la seconde transaction attend
+ * l'ouverture de sa connexion, démarre après la fin de la première et la concurrence n'est pas exercée.
+ */
+async function warmPool() {
+  await Promise.all([db.$executeRaw`SELECT pg_sleep(0.05)`, db.$executeRaw`SELECT pg_sleep(0.05)`]);
+}
+
+describe.skipIf(!hasDb)("saisie de dossier", () => {
+  afterAll(async () => {
+    await cleanupTestData();
+  });
+
+  it("crée un dossier IMPORTED puis le passe READY quand tout est complet", async () => {
+    const { actor, mandant } = await setup();
+    const inv = invoice();
+    const r = await okResult(actor, entry(mandant.id, company(), [inv]));
+
+    expect(r.dossiers).toHaveLength(1);
+    const d = r.dossiers[0];
+    expect(d.created).toBe(true);
+    expect(d.reference).toMatch(/^DOS-2026-\d{5}$/);
+    expect(d.invoiceRefs).toEqual([inv.invoiceRef]);
+
+    const dossier = await db.dossier.findUniqueOrThrow({ where: { id: d.dossierId }, include: { claims: { include: { lines: true } } } });
+    expect(dossier.status).toBe("READY");
+    expect(dossier.claims[0].lines[0].amount).toBe(123456);
+
+    const events = await eventsOf(d.dossierId);
+    expect(events.map((e) => e.type).sort()).toEqual(["CLAIM_ADDED", "DOSSIER_CREATED", "STATUS_CHANGED"]);
+    const byType = (t: string) => events.find((e) => e.type === t)!;
+    expect(byType("DOSSIER_CREATED").actorType).toBe("USER");
+    expect(byType("DOSSIER_CREATED").actorId).toBe(actor.userId);
+    expect(byType("CLAIM_ADDED").payload).toEqual({ invoiceRef: inv.invoiceRef, reason: "NEW" });
+    expect(byType("STATUS_CHANGED").actorType).toBe("SYSTEM");
+    expect(byType("STATUS_CHANGED").payload).toEqual({ from: "IMPORTED", to: "READY", reason: "COMPLETENESS" });
+  });
+
+  it("passe INCOMPLETE avec motifs quand le débiteur n'a aucun contact", async () => {
+    const { actor, mandant } = await setup();
+    const r = await okResult(actor, entry(mandant.id, company({ emails: [], address: NO_ADDRESS }), [invoice()]));
+    const dossier = await db.dossier.findUniqueOrThrow({ where: { id: r.dossiers[0].dossierId } });
+    expect(dossier.status).toBe("INCOMPLETE");
+    const { loadCompleteness } = await import("@/lib/server/dossiers/sync");
+    const c = await loadCompleteness(actor.organizationId, dossier.id, NOW);
+    expect(c.issues.map((i) => i.code)).toEqual(["DEBTOR_CONTACT_MISSING"]);
+  });
+
+  it("rattache une seconde facture au dossier ouvert du même débiteur (code client)", async () => {
+    const { actor, mandant } = await setup();
+    const debtor = company();
+    const first = await okResult(actor, entry(mandant.id, debtor, [invoice()]));
+
+    // Le gestionnaire saisit le même code client : proposition, puis confirmation.
+    const probe = entry(mandant.id, { ...debtor, clientRef: ` ${debtor.clientRef!.toLowerCase()} ` }, [invoice()]);
+    const preview = await previewDossierEntry(actor.organizationId, probe, NOW);
+    expect(preview.debtorProposals).toHaveLength(1);
+    expect(preview.debtorProposals[0].rule).toBe("CLIENT_REF");
+    expect(preview.debtorProposals[0].dossiers.map((x) => x.id)).toEqual([first.dossiers[0].dossierId]);
+
+    const confirmed = { ...probe, debtor: { ...probe.debtor, existingDebtorId: preview.debtorProposals[0].debtorId } };
+    const second = await okResult(actor, confirmed);
+    expect(second.dossiers).toHaveLength(1);
+    expect(second.dossiers[0]).toMatchObject({ dossierId: first.dossiers[0].dossierId, created: false, alerts: [] });
+    expect(await db.claim.count({ where: { dossierId: first.dossiers[0].dossierId } })).toBe(2);
+    const events = await eventsOf(first.dossiers[0].dossierId);
+    expect(events.filter((e) => e.type === "CLAIM_ADDED").map((e) => (e.payload as { reason: string }).reason)).toEqual(["NEW", "ATTACHED"]);
+  });
+
+  it("crée un nouveau dossier si le dossier existant est clôturé", async () => {
+    const { actor, mandant } = await setup();
+    const debtor = company();
+    const first = await okResult(actor, entry(mandant.id, debtor, [invoice()]));
+    await setStatus(first.dossiers[0].dossierId, "CLOSED_PAID");
+    const debtorId = (await db.dossier.findUniqueOrThrow({ where: { id: first.dossiers[0].dossierId } })).debtorId;
+
+    const second = await okResult(actor, entry(mandant.id, { ...debtor, existingDebtorId: debtorId }, [invoice()]));
+    expect(second.dossiers[0].created).toBe(true);
+    expect(second.dossiers[0].dossierId).not.toBe(first.dossiers[0].dossierId);
+  });
+
+  it("rattache avec alerte RENEGOTIATE sur un dossier PAYMENT_PLAN", async () => {
+    const { actor, mandant } = await setup();
+    const debtor = company();
+    const first = await okResult(actor, entry(mandant.id, debtor, [invoice()]));
+    const dossierId = first.dossiers[0].dossierId;
+    await setStatus(dossierId, "PAYMENT_PLAN");
+    const debtorId = (await db.dossier.findUniqueOrThrow({ where: { id: dossierId } })).debtorId;
+
+    const second = await okResult(actor, entry(mandant.id, { ...debtor, existingDebtorId: debtorId }, [invoice()]));
+    expect(second.dossiers[0]).toMatchObject({ dossierId, created: false, alerts: ["RENEGOTIATE"] });
+    const alerts = (await eventsOf(dossierId)).filter((e) => e.type === "ALERT");
+    expect(alerts.map((e) => e.payload)).toEqual([{ code: "RENEGOTIATE" }]);
+    // Statut avancé : pas de bascule automatique.
+    expect((await db.dossier.findUniqueOrThrow({ where: { id: dossierId } })).status).toBe("PAYMENT_PLAN");
+  });
+
+  it("nouveau dossier avec alerte INSOLVENCY_DECLARE", async () => {
+    const { actor, mandant } = await setup();
+    const debtor = company();
+    const first = await okResult(actor, entry(mandant.id, debtor, [invoice()]));
+    await setStatus(first.dossiers[0].dossierId, "INSOLVENCY");
+    const debtorId = (await db.dossier.findUniqueOrThrow({ where: { id: first.dossiers[0].dossierId } })).debtorId;
+
+    const second = await okResult(actor, entry(mandant.id, { ...debtor, existingDebtorId: debtorId }, [invoice()]));
+    expect(second.dossiers[0]).toMatchObject({ created: true, alerts: ["INSOLVENCY_DECLARE"] });
+    const alerts = (await eventsOf(second.dossiers[0].dossierId)).filter((e) => e.type === "ALERT");
+    expect(alerts.map((e) => e.payload)).toEqual([{ code: "INSOLVENCY_DECLARE" }]);
+  });
+
+  it("deux factures de conventions différentes donnent deux dossiers", async () => {
+    const { actor, mandant, convention } = await setup({ validTo: new Date("2026-06-30T00:00:00Z") });
+    const second = await db.convention.create({
+      data: {
+        organizationId: actor.organizationId, mandantId: mandant.id, reference: `CONV-${rnd()}`,
+        signedAt: new Date("2026-07-01T00:00:00Z"), validFrom: new Date("2026-07-01T00:00:00Z"),
+        debtorScope: "MIXED", feeRateBps: 1200, allocationOrder: ["PRINCIPAL"],
+      },
+    });
+    const r = await okResult(actor, entry(mandant.id, company(), [
+      invoice({ originDate: "2026-03-01", entrustedAt: "2026-04-01" }),
+      invoice({ originDate: "2026-08-01", entrustedAt: "2026-09-01" }),
+    ]));
+    expect(r.dossiers).toHaveLength(2);
+    const conventions = await db.dossier.findMany({ where: { id: { in: r.dossiers.map((d) => d.dossierId) } }, select: { conventionId: true } });
+    expect(conventions.map((c) => c.conventionId).sort()).toEqual([convention.id, second.id].sort());
+    expect(new Set(r.dossiers.map((d) => d.reference)).size).toBe(2);
+  });
+
+  it("refuse une facture déjà confiée, même dans un dossier CLOSED_WITHDRAWN", async () => {
+    const { actor, mandant } = await setup();
+    const inv = invoice();
+    const first = await okResult(actor, entry(mandant.id, company(), [inv]));
+    await setStatus(first.dossiers[0].dossierId, "CLOSED_WITHDRAWN");
+
+    const again = entry(mandant.id, company(), [{ ...inv, invoiceRef: inv.invoiceRef.toLowerCase() }]);
+    const preview = await previewDossierEntry(actor.organizationId, again, NOW);
+    expect(preview.invoiceErrors).toEqual([{ index: 0, messages: [`Facture déjà confiée (dossier ${first.dossiers[0].reference})`] }]);
+    expect(preview.plan.targets).toEqual([]);
+
+    const r = await commitDossierEntry(actor, again, preview.fingerprint, NOW);
+    expect(r.status).toBe("INVALID");
+    expect(await db.claim.count({ where: { mandantId: mandant.id } })).toBe(1);
+  });
+
+  it("signale les erreurs de saisie des factures (montant, dates)", async () => {
+    const { actor, mandant } = await setup();
+    const bad = entry(mandant.id, company(), [invoice({ lines: [{ component: "PRINCIPAL", amount: "12,345" }] })]);
+    const preview = await previewDossierEntry(actor.organizationId, bad, NOW);
+    expect(preview.invoiceErrors).toHaveLength(1);
+    expect(preview.invoiceErrors[0].index).toBe(0);
+    const r = await commitDossierEntry(actor, bad, preview.fingerprint, NOW);
+    expect(r.status).toBe("INVALID");
+    expect(await db.dossier.count({ where: { mandantId: mandant.id } })).toBe(0);
+  });
+
+  it("ne propose jamais un débiteur d'un autre mandant ni d'une autre agence", async () => {
+    const { actor, mandant } = await setup();
+    const debtor = company({ siren: "123456789" });
+    await okResult(actor, entry(mandant.id, debtor, [invoice()]));
+
+    // Autre mandant de la même agence.
+    const { mandant: other } = await createTestMandant(actor.organizationId);
+    const p1 = await previewDossierEntry(actor.organizationId, entry(other.id, debtor, [invoice()]), NOW);
+    expect(p1.debtorProposals).toEqual([]);
+
+    // Autre agence.
+    const b = await setup();
+    const p2 = await previewDossierEntry(b.actor.organizationId, entry(b.mandant.id, debtor, [invoice()]), NOW);
+    expect(p2.debtorProposals).toEqual([]);
+
+    // Mandant d'une autre agence : refusé.
+    await expect(previewDossierEntry(b.actor.organizationId, entry(mandant.id, debtor, [invoice()]), NOW)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("refuse un existingDebtorId d'un autre mandant", async () => {
+    const { actor, mandant } = await setup();
+    const first = await okResult(actor, entry(mandant.id, company(), [invoice()]));
+    const debtorId = (await db.dossier.findUniqueOrThrow({ where: { id: first.dossiers[0].dossierId } })).debtorId;
+    const { mandant: other } = await createTestMandant(actor.organizationId);
+
+    const input = entry(other.id, company({ existingDebtorId: debtorId }), [invoice()]);
+    await expect(previewDossierEntry(actor.organizationId, input, NOW)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(commitDossierEntry(actor, input, "x", NOW)).rejects.toBeInstanceOf(ForbiddenError);
+
+    const b = await setup();
+    const foreign = entry(b.mandant.id, company({ existingDebtorId: debtorId }), [invoice()]);
+    await expect(previewDossierEntry(b.actor.organizationId, foreign, NOW)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("met à jour le débiteur existant et journalise DEBTOR_UPDATED sur ses dossiers ouverts", async () => {
+    const { actor, mandant } = await setup();
+    const debtor = company({ emails: [] });
+    const first = await okResult(actor, entry(mandant.id, debtor, [invoice()]));
+    const dossierId = first.dossiers[0].dossierId;
+    const debtorId = (await db.dossier.findUniqueOrThrow({ where: { id: dossierId } })).debtorId;
+
+    await okResult(actor, entry(mandant.id, { ...debtor, existingDebtorId: debtorId, emails: ["nouveau@test.invalid"] }, [invoice()]));
+    expect((await db.debtor.findUniqueOrThrow({ where: { id: debtorId } })).emails).toEqual(["nouveau@test.invalid"]);
+    const updated = (await eventsOf(dossierId)).filter((e) => e.type === "DEBTOR_UPDATED");
+    expect(updated).toHaveLength(1);
+    const payload = updated[0].payload as { before: { emails: string[] }; after: { emails: string[] } };
+    expect(payload.before.emails).toEqual([]);
+    expect(payload.after.emails).toEqual(["nouveau@test.invalid"]);
+  });
+
+  it("renvoie CHANGED si un collègue a créé le dossier entre l'aperçu et l'enregistrement", async () => {
+    const { actor, mandant, org } = await setup();
+    const { user: colleague } = await createTestUser({ orgId: org.id, role: "AGENT" });
+    const debtor = company();
+    const mine = entry(mandant.id, debtor, [invoice()]);
+    const preview = await previewDossierEntry(actor.organizationId, mine, NOW);
+    expect(preview.debtorProposals).toEqual([]);
+
+    await okResult({ organizationId: org.id, userId: colleague.id }, entry(mandant.id, debtor, [invoice()]));
+
+    const r = await commitDossierEntry(actor, mine, preview.fingerprint, NOW);
+    expect(r.status).toBe("CHANGED");
+    if (r.status !== "CHANGED") return;
+    expect(r.preview.debtorProposals).toHaveLength(1);
+    expect(await db.dossier.count({ where: { mandantId: mandant.id } })).toBe(1);
+    expect(await db.debtor.count({ where: { mandantId: mandant.id } })).toBe(1);
+  });
+
+  it("renvoie CHANGED si un dossier est apparu pour le débiteur confirmé", async () => {
+    const { actor, mandant } = await setup();
+    const debtor = company();
+    const first = await okResult(actor, entry(mandant.id, debtor, [invoice()]));
+    const firstId = first.dossiers[0].dossierId;
+    const debtorId = (await db.dossier.findUniqueOrThrow({ where: { id: firstId } })).debtorId;
+    await setStatus(firstId, "CLOSED_PAID");
+
+    const mine = entry(mandant.id, { ...debtor, existingDebtorId: debtorId }, [invoice()]);
+    const preview = await previewDossierEntry(actor.organizationId, mine, NOW);
+    expect(preview.plan.targets[0].kind).toBe("NEW");
+    await setStatus(firstId, "AMICABLE"); // réouverture simulée : le plan devient un rattachement
+
+    const r = await commitDossierEntry(actor, mine, preview.fingerprint, NOW);
+    expect(r.status).toBe("CHANGED");
+    if (r.status === "CHANGED") expect(r.preview.plan.targets[0]).toMatchObject({ kind: "EXISTING", dossierId: firstId });
+  });
+
+  it("deux enregistrements simultanés ne créent qu'un dossier ouvert", async () => {
+    const { actor, mandant } = await setup();
+    const input = entry(mandant.id, company(), [invoice()]);
+    const preview = await previewDossierEntry(actor.organizationId, input, NOW);
+
+    await warmPool();
+    const results = await Promise.allSettled([
+      commitDossierEntry(actor, input, preview.fingerprint, NOW),
+      commitDossierEntry(actor, input, preview.fingerprint, NOW),
+    ]);
+    const statuses = results.map((r) => (r.status === "fulfilled" ? r.value.status : `rejected: ${String(r.reason)}`)).sort();
+    expect(statuses).toEqual(["CHANGED", "OK"]);
+    const ok = results.find((r) => r.status === "fulfilled" && r.value.status === "OK");
+    expect(ok?.status === "fulfilled" && ok.value.status === "OK" && ok.value.dossiers[0].created).toBe(true);
+    expect(await db.dossier.count({ where: { mandantId: mandant.id, status: { notIn: ["CLOSED_PAID", "CLOSED_PARTIAL", "CLOSED_UNRECOVERABLE", "CLOSED_WITHDRAWN", "CLOSED_PRESCRIBED"] } } })).toBe(1);
+  });
+
+  it("deux numéros de dossier distincts sous création concurrente", async () => {
+    const { actor, mandant } = await setup();
+    const { mandant: other } = await createTestMandant(actor.organizationId);
+    await warmPool();
+    const results = await Promise.all([
+      previewAndCommit(actor, entry(mandant.id, company(), [invoice()])),
+      previewAndCommit(actor, entry(other.id, company(), [invoice()])),
+    ]);
+    const refs = results.map((r) => (r.status === "OK" ? r.dossiers[0].reference : r.status));
+    expect(refs[0]).toMatch(/^DOS-2026-\d{5}$/);
+    expect(refs[1]).toMatch(/^DOS-2026-\d{5}$/);
+    expect(refs[0]).not.toBe(refs[1]);
+  });
+
+  it("une exigibilité \"2025-01-01\" est stockée 2025-01-01T00:00:00.000Z", async () => {
+    const { actor, mandant } = await setup();
+    const inv = invoice({ originDate: "2025-01-01", entrustedAt: "2026-02-15" });
+    const r = await okResult(actor, entry(mandant.id, company(), [inv]));
+    const claim = await db.claim.findFirstOrThrow({ where: { dossierId: r.dossiers[0].dossierId } });
+    expect(claim.originDate.toISOString()).toBe("2025-01-01T00:00:00.000Z");
+    expect(claim.entrustedAt.toISOString()).toBe("2026-02-15T00:00:00.000Z");
+    expect(claim.invoiceKey).toBe(inv.invoiceRef.toUpperCase());
+  });
+});
