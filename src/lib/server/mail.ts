@@ -2,6 +2,7 @@
  * Envoi d'emails : console en développement, API transactionnelle Brevo si BREVO_API_KEY est définie.
  * Pas de « server-only » : utilisé aussi par les scripts admin (tsx).
  */
+import { ROLE_LABELS } from "@/lib/domain/roles";
 import { getMailConfig } from "./env";
 
 export type MailMessage = { to: string; subject: string; text: string; html: string };
@@ -46,15 +47,6 @@ function esc(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
-const ROLE_LABELS: Record<string, string> = {
-  OWNER: "Propriétaire",
-  ADMIN: "Administrateur",
-  MANAGER: "Responsable",
-  AGENT: "Gestionnaire",
-  ACCOUNTANT: "Comptable",
-  VIEWER: "Lecture seule",
-};
-
 /** Construit text + html à partir de paragraphes (texte brut) et d'un lien optionnel. */
 function build(subject: string, paragraphs: string[], link?: string): MailTemplate {
   const text = [...paragraphs, ...(link ? [link] : [])].join("\n\n");
@@ -65,7 +57,7 @@ function build(subject: string, paragraphs: string[], link?: string): MailTempla
 }
 
 export function invitationEmail(p: { orgName: string; inviterName?: string; role: string; link: string }): MailTemplate {
-  const role = ROLE_LABELS[p.role] ?? p.role;
+  const role = ROLE_LABELS[p.role as keyof typeof ROLE_LABELS] ?? p.role;
   const who = p.inviterName ? `${p.inviterName} vous invite` : "Vous êtes invité";
   return build(
     `Invitation à rejoindre ${p.orgName} sur Mandato`,

@@ -77,7 +77,7 @@ export async function createInvitation(input: {
       where: { organizationId: org.id, email, acceptedAt: null, revokedAt: null },
       data: { revokedAt: now },
     });
-    await tx.invitation.create({
+    const created = await tx.invitation.create({
       data: {
         organizationId: org.id,
         email,
@@ -86,9 +86,15 @@ export async function createInvitation(input: {
         invitedById: input.invitedBy?.userId ?? null,
         expiresAt: new Date(now.getTime() + INVITATION_TTL_MS),
       },
+      select: { id: true },
     });
     await tx.auditLog.create({
-      data: { organizationId: org.id, userId: input.invitedBy?.userId ?? null, action: "invitation.created", metadata: { email, role: input.role } },
+      data: {
+        organizationId: org.id,
+        userId: input.invitedBy?.userId ?? null,
+        action: "invitation.created",
+        metadata: { invitationId: created.id, email, role: input.role },
+      },
     });
   });
 
@@ -228,10 +234,14 @@ export async function acceptInvitationExistingAccount(
   return { ok: true, orgSlug: pre.organization.slug };
 }
 
-/** Annule une invitation en attente, uniquement si elle appartient à l'agence indiquée. */
-export async function revokeInvitation(orgId: string, invitationId: string): Promise<void> {
-  await db.invitation.updateMany({
+/**
+ * Annule une invitation en attente, uniquement si elle appartient à l'agence indiquée.
+ * Renvoie true si une invitation a été annulée (l'appelant écrit l'audit).
+ */
+export async function revokeInvitation(orgId: string, invitationId: string): Promise<boolean> {
+  const res = await db.invitation.updateMany({
     where: { id: invitationId, organizationId: orgId, acceptedAt: null, revokedAt: null },
     data: { revokedAt: new Date() },
   });
+  return res.count === 1;
 }
