@@ -48,7 +48,7 @@ async function main() {
   await db.$transaction([
     db.allocation.deleteMany(), db.bankTransaction.deleteMany(), db.bankAccount.deleteMany(), db.remittance.deleteMany(),
     db.dossierEvent.deleteMany(), db.paymentPromise.deleteMany(), db.dispute.deleteMany(), db.claimLine.deleteMany(),
-    db.claim.deleteMany(), db.dossier.deleteMany(), db.debtor.deleteMany(), db.convention.deleteMany(), db.mandant.deleteMany(),
+    db.claim.deleteMany(), db.dossierCounter.deleteMany(), db.dossier.deleteMany(), db.debtor.deleteMany(), db.convention.deleteMany(), db.mandant.deleteMany(),
     db.auditLog.deleteMany(), db.session.deleteMany(), db.invitation.deleteMany(), db.passwordResetToken.deleteMany(),
     db.backupCode.deleteMany(), db.rateLimit.deleteMany(), db.securityEvent.deleteMany(),
     db.membership.deleteMany(), db.user.deleteMany(), db.organization.deleteMany(),
@@ -79,6 +79,7 @@ async function main() {
     const mandant = await db.mandant.create({
       data: {
         organizationId: org.id, name: m.name, email: `contact+${ref}@example.com`,
+        addressLine1: `${10 + ref} rue du Mandant`, postalCode: "75008", city: "Paris",
         conventions: { create: { organizationId: org.id, reference: `CONV-${ref}`, signedAt: daysAgo(400), validFrom: daysAgo(400), debtorScope: m.scope, feeRateBps: m.fee, allocationOrder: ["PRINCIPAL", "INTEREST", "PENALTY", "FIXED_INDEMNITY", "OTHER"] } },
       },
       include: { conventions: true },
@@ -87,11 +88,12 @@ async function main() {
       const consumer = m.scope === "B2C" || (m.scope === "MIXED" && rand() < 0.5);
       const debtor = await db.debtor.create({
         data: {
-          organizationId: org.id, type: consumer ? "CONSUMER" : "COMPANY",
+          organizationId: org.id, mandantId: mandant.id, clientRef: `CLI-${ref}`, clientRefKey: `CLI-${ref}`,
+          type: consumer ? "CONSUMER" : "COMPANY",
           name: consumer ? `${pick(FIRST)} ${pick(LAST)}` : pick(COMPANIES),
           siren: consumer ? null : String(800000000 + Math.floor(rand() * 99999999)),
           emails: [`debiteur${ref}@example.com`], phones: [`+33 6 39 98 ${10 + (ref % 90)} ${10 + i}`],
-          address: `${1 + i} avenue Fictive, 69000 Lyon`,
+          addressLine1: `${1 + i} avenue Fictive`, postalCode: "69003", city: "Lyon",
         },
       });
       const status = pick(STATUSES);
@@ -102,12 +104,14 @@ async function main() {
       if (status === "CLOSED_PAID") lines.forEach((l) => (l.paid = l.amount));
       if (status === "CLOSED_PARTIAL" || status === "PAYMENT_PLAN") lines[0].paid = Math.round(principal * 0.4);
 
+      const invoiceRef = `F-${2024 + (ref % 3)}-${100 + ref}`;
+      const entrustedAt = daysAgo(Math.min(ageDays - 30, 300));
       const dossier = await db.dossier.create({
         data: {
           organizationId: org.id, mandantId: mandant.id, conventionId: mandant.conventions[0].id, debtorId: debtor.id,
-          reference: `DOS-2026-${String(ref).padStart(4, "0")}`, mandantRef: `CLI-${1000 + ref}`, status,
-          openedAt: daysAgo(Math.min(ageDays - 30, 300)),
-          claims: { create: { organizationId: org.id, label: `Facture F-${2024 + (ref % 3)}-${100 + ref}`, originDate: daysAgo(ageDays), lines: { create: lines } } },
+          reference: `DOS-2026-${String(ref).padStart(4, "0")}`, status,
+          openedAt: entrustedAt,
+          claims: { create: { organizationId: org.id, mandantId: mandant.id, invoiceRef, invoiceKey: invoiceRef.toUpperCase().replace(/\s+/g, ""), entrustedAt, label: `Facture ${invoiceRef}`, originDate: daysAgo(ageDays), lines: { create: lines } } },
         },
       });
       await db.dossierEvent.createMany({
@@ -122,8 +126,11 @@ async function main() {
 
   // Un dossier dans l'autre agence pour vérifier l'isolation.
   const om = await db.mandant.create({ data: { organizationId: other.id, name: "Mandant autre agence", conventions: { create: { organizationId: other.id, reference: "CONV-X", signedAt: daysAgo(10), validFrom: daysAgo(10), debtorScope: "B2B", feeRateBps: 1000 } } }, include: { conventions: true } });
-  const od = await db.debtor.create({ data: { organizationId: other.id, type: "COMPANY", name: "Débiteur confidentiel SAS", emails: [], phones: [] } });
+  const od = await db.debtor.create({ data: { organizationId: other.id, mandantId: om.id, type: "COMPANY", name: "Débiteur confidentiel SAS", emails: [], phones: [] } });
   await db.dossier.create({ data: { organizationId: other.id, mandantId: om.id, conventionId: om.conventions[0].id, debtorId: od.id, reference: "DOS-X-0001", status: "AMICABLE" } });
+
+  await db.dossierCounter.create({ data: { organizationId: org.id, year: 2026, last: ref - 1 } });
+  await db.dossierCounter.create({ data: { organizationId: other.id, year: 2026, last: 1 } });
 
   console.log(`Seed OK : ${ref - 1} dossiers dans « ${org.name} ». Connexion : gestionnaire@demo.test / demo1234`);
   console.log(`2FA de démo — secret à saisir dans une application d'authentification : ${DEMO_TOTP_SECRET}`);

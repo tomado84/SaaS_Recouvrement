@@ -30,7 +30,7 @@ export default async function DossierPage({ params }: PageProps<"/app/[org]/doss
           <h1 className="text-2xl font-semibold">{d.reference}</h1>
           <StatusBadge status={d.status} />
         </div>
-        <p className="text-sm text-slate-500">Mandant : {d.mandant.name} · convention {d.convention.reference}{d.mandantRef && ` · réf. mandant ${d.mandantRef}`}</p>
+        <p className="text-sm text-slate-500">Mandant : {d.mandant.name} · convention {d.convention.reference}{d.debtor.clientRef && ` · code client ${d.debtor.clientRef}`}</p>
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
@@ -41,7 +41,11 @@ export default async function DossierPage({ params }: PageProps<"/app/[org]/doss
           <ul className="mt-2 space-y-1 text-sm">
             {d.debtor.emails.map((e) => <li key={e}>{e}</li>)}
             {d.debtor.phones.map((p) => <li key={p}>{p}</li>)}
-            {d.debtor.address && <li className="text-slate-600">{d.debtor.address}</li>}
+            {d.debtor.addressLine1 && (
+              <li className="text-slate-600">
+                {[d.debtor.addressLine1, d.debtor.addressLine2, [d.debtor.postalCode, d.debtor.city].filter(Boolean).join(" ")].filter(Boolean).join(", ")}
+              </li>
+            )}
           </ul>
         </div>
         <div className="card">

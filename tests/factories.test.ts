@@ -2,7 +2,7 @@ import "dotenv/config";
 import { afterAll, describe, expect, it } from "vitest";
 import { db } from "@/lib/server/db";
 import { decrypt } from "@/lib/server/crypto";
-import { cleanupTestData, createTestOrg, createTestUser } from "./helpers/factories";
+import { cleanupTestData, createTestMandant, createTestOrg, createTestUser } from "./helpers/factories";
 
 describe.skipIf(!process.env.DATABASE_URL)("fabriques de test", () => {
   afterAll(async () => {
@@ -29,11 +29,11 @@ describe.skipIf(!process.env.DATABASE_URL)("fabriques de test", () => {
     const convention = await db.convention.create({
       data: { organizationId: o, mandantId: mandant.id, reference: "C1", signedAt: new Date(), validFrom: new Date(), debtorScope: "B2B", feeRateBps: 1000 },
     });
-    const debtor = await db.debtor.create({ data: { organizationId: o, type: "COMPANY", name: "D" } });
+    const debtor = await db.debtor.create({ data: { organizationId: o, mandantId: mandant.id, type: "COMPANY", name: "D" } });
     const dossier = await db.dossier.create({
       data: { organizationId: o, mandantId: mandant.id, conventionId: convention.id, debtorId: debtor.id, reference: "D1" },
     });
-    const claim = await db.claim.create({ data: { organizationId: o, dossierId: dossier.id, label: "F", originDate: new Date() } });
+    const claim = await db.claim.create({ data: { organizationId: o, dossierId: dossier.id, mandantId: mandant.id, invoiceRef: "F1", invoiceKey: "F1", entrustedAt: new Date(), label: "F", originDate: new Date() } });
     const line = await db.claimLine.create({ data: { claimId: claim.id, component: "PRINCIPAL", amount: 100 } });
 
     await cleanupTestData();
@@ -46,5 +46,17 @@ describe.skipIf(!process.env.DATABASE_URL)("fabriques de test", () => {
     expect(await db.claim.count({ where: { id: claim.id } })).toBe(0);
     expect(await db.claimLine.count({ where: { id: line.id } })).toBe(0);
     expect(await db.dossier.count({ where: { organization: { slug: "demo" } } })).toBeGreaterThan(0);
+  });
+
+  it("createTestMandant crée un mandant avec adresse et une convention valide", async () => {
+    const org = await createTestOrg();
+    const { mandant, convention } = await createTestMandant(org.id);
+    expect(mandant.postalCode).toBe("75001");
+    expect(convention.debtorScope).toBe("MIXED");
+    expect(convention.oneDossierPerClaim).toBe(false);
+    await db.dossierCounter.create({ data: { organizationId: org.id, year: 2026, last: 3 } });
+    await cleanupTestData();
+    expect(await db.mandant.count({ where: { organizationId: org.id } })).toBe(0);
+    expect(await db.dossierCounter.count({ where: { organizationId: org.id } })).toBe(0);
   });
 });

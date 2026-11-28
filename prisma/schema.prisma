@@ -58,14 +58,15 @@ model Organization {
   insuranceExpiresAt    DateTime?
   prosecutorDeclaredAt  DateTime? // déclaration au procureur de la République
 
-  memberships  Membership[]
-  mandants     Mandant[]
-  conventions  Convention[]
-  debtors      Debtor[]
-  dossiers     Dossier[]
-  bankAccounts BankAccount[]
-  auditLogs    AuditLog[]
-  invitations  Invitation[]
+  memberships     Membership[]
+  mandants        Mandant[]
+  conventions     Convention[]
+  debtors         Debtor[]
+  dossiers        Dossier[]
+  bankAccounts    BankAccount[]
+  auditLogs       AuditLog[]
+  invitations     Invitation[]
+  dossierCounters DossierCounter[]
 }
 
 model Membership {
@@ -218,33 +219,41 @@ model Mandant {
   siren          String?
   email          String?
   iban           String? // à chiffrer au repos (phase 2)
+  addressLine1   String?
+  addressLine2   String?
+  postalCode     String?
+  city           String?
+  country        String       @default("FR")
   createdAt      DateTime     @default(now())
   organization   Organization @relation(fields: [organizationId], references: [id])
   conventions    Convention[]
   dossiers       Dossier[]
+  debtors        Debtor[]
+  claims         Claim[]
 
   @@index([organizationId])
 }
 
 model Convention {
-  id              String           @id @default(cuid())
-  organizationId  String
-  mandantId       String
-  reference       String
-  signedAt        DateTime
-  validFrom       DateTime
-  validTo         DateTime?
-  debtorScope     DebtorScope
-  feeRateBps      Int // 1500 = 15 %
-  feeFixedCents   Int?
-  feeBase         FeeBase          @default(ALL_COLLECTED)
-  netting         Boolean          @default(true) // honoraires déduits du reversement
-  remittanceDays  Int              @default(30)
-  allocationOrder ClaimComponent[]
-  documentKey     String? // PDF signé
-  organization    Organization     @relation(fields: [organizationId], references: [id])
-  mandant         Mandant          @relation(fields: [mandantId], references: [id])
-  dossiers        Dossier[]
+  id                 String           @id @default(cuid())
+  organizationId     String
+  mandantId          String
+  reference          String
+  signedAt           DateTime
+  validFrom          DateTime
+  validTo            DateTime?
+  debtorScope        DebtorScope
+  feeRateBps         Int // 1500 = 15 %
+  feeFixedCents      Int?
+  feeBase            FeeBase          @default(ALL_COLLECTED)
+  netting            Boolean          @default(true) // honoraires déduits du reversement
+  remittanceDays     Int              @default(30)
+  allocationOrder    ClaimComponent[]
+  oneDossierPerClaim Boolean          @default(false)
+  documentKey        String? // PDF signé
+  organization       Organization     @relation(fields: [organizationId], references: [id])
+  mandant            Mandant          @relation(fields: [mandantId], references: [id])
+  dossiers           Dossier[]
 
   @@unique([organizationId, reference])
   @@index([organizationId, mandantId])
@@ -258,13 +267,24 @@ model Debtor {
   siren          String?
   emails         String[]
   phones         String[]
-  address        String?
+  mandantId      String
+  clientRef      String?
+  clientRefKey   String?
+  addressLine1   String?
+  addressLine2   String?
+  postalCode     String?
+  city           String?
+  country        String       @default("FR")
   riskScore      Int?
   createdAt      DateTime     @default(now())
   organization   Organization @relation(fields: [organizationId], references: [id])
+  mandant        Mandant      @relation(fields: [mandantId], references: [id])
   dossiers       Dossier[]
 
+  @@unique([mandantId, clientRefKey])
+  @@unique([mandantId, siren])
   @@index([organizationId])
+  @@index([organizationId, mandantId])
 }
 
 model Dossier {
@@ -274,7 +294,6 @@ model Dossier {
   conventionId   String
   debtorId       String
   reference      String
-  mandantRef     String?
   status         DossierStatus    @default(IMPORTED)
   assigneeId     String?
   openedAt       DateTime         @default(now())
@@ -297,14 +316,30 @@ model Claim {
   id                  String      @id @default(cuid())
   organizationId      String
   dossierId           String
+  mandantId           String
+  invoiceRef          String
+  invoiceKey          String
+  entrustedAt         DateTime
+  notifiedAt          DateTime?
   label               String
   originDate          DateTime // exigibilité : point de départ de la prescription
   lastInterruptionAt  DateTime?
   hasEnforceableTitle Boolean     @default(false)
   dossier             Dossier     @relation(fields: [dossierId], references: [id])
+  mandant             Mandant     @relation(fields: [mandantId], references: [id])
   lines               ClaimLine[]
 
+  @@unique([organizationId, mandantId, invoiceKey])
   @@index([organizationId, dossierId])
+}
+
+model DossierCounter {
+  organizationId String
+  year           Int
+  last           Int
+  organization   Organization @relation(fields: [organizationId], references: [id])
+
+  @@id([organizationId, year])
 }
 
 model ClaimLine {

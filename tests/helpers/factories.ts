@@ -1,7 +1,7 @@
 import "dotenv/config";
 import { randomBytes } from "node:crypto";
 import bcrypt from "bcryptjs";
-import type { Organization, User } from "@/generated/prisma/client";
+import type { Convention, Mandant, Organization, User } from "@/generated/prisma/client";
 import type { Role } from "@/lib/domain/permissions";
 import { db } from "@/lib/server/db";
 import { encrypt } from "@/lib/server/crypto";
@@ -31,6 +31,36 @@ export async function createTestUser(
     },
   });
   return { user, password, totpSecret };
+}
+
+export async function createTestMandant(
+  orgId: string,
+  opts: { scope?: "B2B" | "B2C" | "MIXED"; withAddress?: boolean; validFrom?: Date; validTo?: Date | null; oneDossierPerClaim?: boolean } = {},
+): Promise<{ mandant: Mandant; convention: Convention }> {
+  const id = rnd();
+  const withAddress = opts.withAddress ?? true;
+  const mandant = await db.mandant.create({
+    data: {
+      organizationId: orgId,
+      name: `Mandant test ${id}`,
+      ...(withAddress && { addressLine1: "1 rue de la Paix", postalCode: "75001", city: "Paris" }),
+    },
+  });
+  const convention = await db.convention.create({
+    data: {
+      organizationId: orgId,
+      mandantId: mandant.id,
+      reference: `CONV-${id}`,
+      signedAt: new Date("2025-01-01T00:00:00Z"),
+      validFrom: opts.validFrom ?? new Date("2025-01-01T00:00:00Z"),
+      validTo: opts.validTo ?? null,
+      debtorScope: opts.scope ?? "MIXED",
+      feeRateBps: 1500,
+      allocationOrder: ["PRINCIPAL", "INTEREST", "PENALTY", "FIXED_INDEMNITY", "OTHER"],
+      oneDossierPerClaim: opts.oneDossierPerClaim ?? false,
+    },
+  });
+  return { mandant, convention };
 }
 
 /** Supprime les organisations `test-*` et les utilisateurs `@test.invalid` avec leurs dépendances. */
@@ -64,6 +94,7 @@ export async function cleanupTestData(): Promise<void> {
     db.membership.deleteMany({ where: { OR: [{ organizationId: { in: orgIds } }, { userId: { in: userIds } }] } }),
     db.rateLimit.deleteMany({ where: { OR: [{ key: { contains: "@test.invalid" } }, { key: { in: userIds.flatMap((id) => [`mfa:user:${id}`, `pwchange:user:${id}`]) } }] } }),
     db.user.deleteMany({ where: { id: { in: userIds } } }),
+    db.dossierCounter.deleteMany({ where: { organizationId: inOrg } }),
     db.organization.deleteMany({ where: { id: { in: orgIds } } }),
   ]);
 }
