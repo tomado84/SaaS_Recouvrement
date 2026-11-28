@@ -1,8 +1,10 @@
+import Link from "next/link";
 import { safeNextPath } from "@/lib/domain/auth-rules";
 import { LoginForm } from "./login-form";
 
-const NOTICES: Record<string, string> = {
-  "2fa": "Trop de codes erronés : votre session a été fermée. Reconnectez-vous.",
+const NOTICES: Record<string, { text: string; tone: "error" | "success" }> = {
+  "2fa": { text: "Trop de codes erronés : votre session a été fermée. Reconnectez-vous.", tone: "error" },
+  "mot-de-passe": { text: "Mot de passe modifié. Connectez-vous.", tone: "success" },
 };
 
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {
@@ -14,8 +16,17 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
       <div className="card w-full max-w-sm">
         <h1 className="text-xl font-semibold">Mandato</h1>
         <p className="mb-6 text-sm text-slate-500">Connexion à votre espace de recouvrement</p>
-        {notice && <p className="mb-4 rounded bg-red-50 p-3 text-sm text-red-700">{notice}</p>}
+        {notice && (
+          <p
+            className={`mb-4 rounded p-3 text-sm ${notice.tone === "success" ? "bg-green-50 text-green-800" : "bg-red-50 text-red-700"}`}
+          >
+            {notice.text}
+          </p>
+        )}
         <LoginForm next={next} />
+        <p className="mt-4 text-center text-sm">
+          <Link href="/mot-de-passe/oublie" className="text-indigo-600 hover:underline">Mot de passe oublié ?</Link>
+        </p>
         {process.env.NODE_ENV !== "production" && (
           <div className="mt-6 space-y-1 rounded bg-amber-50 p-3 text-xs text-amber-800">
             <p>

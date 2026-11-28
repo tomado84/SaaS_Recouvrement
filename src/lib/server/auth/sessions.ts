@@ -98,6 +98,24 @@ export async function revokeAllSessions(userId: string, exceptSessionId?: string
   });
 }
 
+/**
+ * Révocation depuis « Mon compte » : la session visée doit appartenir à l'utilisateur et ne pas être
+ * la session courante (on se déconnecte autrement). Renvoie true si une session a été révoquée.
+ */
+export async function revokeOwnSession(
+  userId: string,
+  currentSessionId: string,
+  targetSessionId: string,
+  now: Date = new Date(),
+): Promise<boolean> {
+  if (!targetSessionId || targetSessionId === currentSessionId) return false;
+  const res = await db.session.updateMany({
+    where: { id: targetSessionId, userId, revokedAt: null },
+    data: { revokedAt: now },
+  });
+  return res.count === 1;
+}
+
 export async function listActiveSessions(
   userId: string,
   now: Date = new Date(),

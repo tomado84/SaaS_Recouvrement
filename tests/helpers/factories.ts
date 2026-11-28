@@ -62,7 +62,7 @@ export async function cleanupTestData(): Promise<void> {
     db.passwordResetToken.deleteMany({ where: { userId: { in: userIds } } }),
     db.backupCode.deleteMany({ where: { userId: { in: userIds } } }),
     db.membership.deleteMany({ where: { OR: [{ organizationId: { in: orgIds } }, { userId: { in: userIds } }] } }),
-    db.rateLimit.deleteMany({ where: { OR: [{ key: { contains: "@test.invalid" } }, { key: { in: userIds.map((id) => `mfa:user:${id}`) } }] } }),
+    db.rateLimit.deleteMany({ where: { OR: [{ key: { contains: "@test.invalid" } }, { key: { in: userIds.flatMap((id) => [`mfa:user:${id}`, `pwchange:user:${id}`]) } }] } }),
     db.user.deleteMany({ where: { id: { in: userIds } } }),
     db.organization.deleteMany({ where: { id: { in: orgIds } } }),
   ]);

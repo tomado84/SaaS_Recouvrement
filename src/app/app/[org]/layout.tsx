@@ -12,6 +12,7 @@ export default async function OrgLayout({ children, params }: LayoutProps<"/app/
     { href: `/app/${slug}/dossiers`, label: "Dossiers" },
     { href: `/app/${slug}/mandants`, label: "Mandants" },
     { href: `/app/${slug}/conformite`, label: "Conformité" },
+    { href: "/compte", label: "Mon compte" },
   ];
   return (
     <div className="flex min-h-screen flex-col md:flex-row">
