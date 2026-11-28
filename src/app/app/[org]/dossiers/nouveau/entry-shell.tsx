@@ -196,6 +196,11 @@ export function EntryShell({ orgSlug, today, mandants, initialMode }: {
   const entry = useEntryController(orgSlug, today, mandants);
   // L'étape vit ici : passer en mode formulaire démonte l'assistant sans perdre où l'on en était.
   const [step, setStep] = useState<WizardStep>(1);
+  const [maxStep, setMaxStep] = useState<WizardStep>(1); // étape la plus avancée atteinte
+  const goStep = (s: WizardStep) => {
+    setStep(s);
+    setMaxStep((m) => (s > m ? s : m));
+  };
 
   const select = (m: EntryMode) => {
     setMode(m);
@@ -217,7 +222,7 @@ export function EntryShell({ orgSlug, today, mandants, initialMode }: {
           </button>
         ))}
       </div>
-      {mode === "assistant" ? <EntryWizard entry={entry} step={step} onStep={setStep} /> : <EntryForm entry={entry} />}
+      {mode === "assistant" ? <EntryWizard entry={entry} step={step} maxStep={maxStep} onStep={goStep} /> : <EntryForm entry={entry} />}
     </div>
   );
 }

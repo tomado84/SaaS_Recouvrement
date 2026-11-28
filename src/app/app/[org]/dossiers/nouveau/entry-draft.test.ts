@@ -171,6 +171,19 @@ describe("stepErrors", () => {
     }
   });
 
+  it("union égale draftToInput avec erreurs de montant et de composante sur plusieurs factures", () => {
+    let d = filledDraft();
+    d = entryReducer(d, { type: "setDebtor", patch: { type: "CONSUMER" } });
+    d = entryReducer(d, { type: "setLine", index: 0, line: 0, patch: { amount: "abc" } });
+    d = entryReducer(d, { type: "addInvoice", today: TODAY });
+    d = entryReducer(d, { type: "setLine", index: 1, line: 0, patch: { component: "PENALTY", amount: "10" } });
+    const res = draftToInput(d);
+    expect(res.ok).toBe(false);
+    if (res.ok) return;
+    expect(Object.keys(res.fieldErrors)).toEqual(expect.arrayContaining(["invoices.0.lines.0.amount", "invoices.1.lines.0.component", "invoices.1.invoiceRef"]));
+    expect({ ...stepErrors(d, 1), ...stepErrors(d, 2), ...stepErrors(d, 3) }).toEqual(res.fieldErrors);
+  });
+
   it("un brouillon valide n'a aucune erreur d'étape", () => {
     const d = filledDraft();
     for (const s of [1, 2, 3, 4] as const) expect(stepErrors(d, s)).toEqual({});

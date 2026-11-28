@@ -20,20 +20,21 @@ const STEPS: { step: WizardStep; label: string }[] = [
  * tenue par le parent (elle survit au passage en mode formulaire) ; seul l'affichage des erreurs
  * (après un « Continuer » refusé) est local.
  */
-export function EntryWizard({ entry, step, onStep }: { entry: EntryController; step: WizardStep; onStep: (s: WizardStep) => void }) {
+export function EntryWizard({ entry, step, maxStep, onStep }: { entry: EntryController; step: WizardStep; maxStep: WizardStep; onStep: (s: WizardStep) => void }) {
   const [showErrors, setShowErrors] = useState(false);
   const draft = entry.draft;
   const errors = stepErrors(draft, step);
   const shown = { ...entry, fieldErrors: showErrors ? errors : {} };
 
   const valid = (s: WizardStep) => Object.keys(stepErrors(draft, s)).length === 0;
-  // Une étape est accessible si toutes les précédentes sont valides (ou si c'est une étape déjà passée).
-  const reachable = (s: WizardStep) => s <= step || ([1, 2, 3] as WizardStep[]).filter((x) => x < s).every(valid);
+  // Seules les étapes déjà atteintes sont cliquables, si toutes les précédentes sont encore valides.
+  const reachable = (s: WizardStep) => s <= Math.max(step, maxStep) && ([1, 2, 3] as WizardStep[]).filter((x) => x < s).every(valid);
 
   const go = (s: WizardStep) => {
+    if (s === step) return;
     setShowErrors(false);
     onStep(s);
-    if (s === 4) entry.verify();
+    if (s === 4 && (entry.review === null || entry.stale)) entry.verify();
   };
 
   const next = () => {
@@ -71,7 +72,7 @@ export function EntryWizard({ entry, step, onStep }: { entry: EntryController; s
           <div className="space-y-3">
             {entry.busy && entry.review === null && <p className="text-sm text-slate-500">Vérification en cours…</p>}
             {entry.message && <p className="text-sm text-red-600" role="alert">{entry.message}</p>}
-            {(entry.review === null && !entry.busy || entry.stale) && (
+            {((entry.review === null && !entry.busy) || entry.stale) && (
               <button type="button" className="btn-secondary" onClick={() => entry.verify()} disabled={entry.busy}>Vérifier</button>
             )}
             <EntryReview entry={entry} />
