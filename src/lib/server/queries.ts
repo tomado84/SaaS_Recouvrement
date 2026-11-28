@@ -30,7 +30,8 @@ export async function getDossier(organizationId: string, id: string) {
       debtor: true,
       mandant: true,
       convention: true,
-      claims: { include: { lines: true }, orderBy: { originDate: "asc" } },
+      // Lignes dans l'ordre des identifiants : la modification en relance les rapproche par position.
+      claims: { include: { lines: { orderBy: { id: "asc" } } }, orderBy: [{ originDate: "asc" }, { id: "asc" }] },
       events: { orderBy: { createdAt: "desc" }, take: 50 },
       promises: true,
       disputes: true,
@@ -46,7 +47,36 @@ export async function getDossier(organizationId: string, id: string) {
     });
     return { ...c, balance: balanceOf(c.lines), prescriptionDate: date, prescription: prescriptionStatus(date) };
   });
-  return { ...dossier, claims, balance: balanceOf(dossier.claims.flatMap((c) => c.lines)) };
+  // Alertes de regroupement (bandeau), quel que soit leur âge dans le journal.
+  const alertEvents = await db.dossierEvent.findMany({
+    where: { organizationId, dossierId: id, type: "ALERT" },
+    select: { payload: true },
+    orderBy: { createdAt: "asc" },
+  });
+  const alerts = [...new Set(alertEvents.map((e) => (e.payload as { code?: unknown } | null)?.code).filter((c): c is string => typeof c === "string"))];
+  return { ...dossier, claims, alerts, balance: balanceOf(dossier.claims.flatMap((c) => c.lines)) };
+}
+
+/**
+ * Dossiers de l'agence parmi `ids` (bandeau après une saisie), avec la façon dont la saisie les a
+ * touchés : créé, ou facture rattachée (dernier CLAIM_ADDED). Les ids d'une autre agence sont ignorés.
+ */
+export async function entryOutcome(organizationId: string, ids: string[]) {
+  const wanted = [...new Set(ids)].slice(0, 50);
+  if (wanted.length === 0) return [];
+  const dossiers = await db.dossier.findMany({ where: { organizationId, id: { in: wanted } }, select: { id: true, reference: true } });
+  const added = await db.dossierEvent.findMany({
+    where: { organizationId, dossierId: { in: dossiers.map((d) => d.id) }, type: "CLAIM_ADDED" },
+    select: { dossierId: true, payload: true },
+    orderBy: { createdAt: "desc" },
+  });
+  const byId = new Map(dossiers.map((d) => [d.id, d]));
+  return wanted.flatMap((id) => {
+    const d = byId.get(id);
+    if (!d) return [];
+    const last = added.find((e) => e.dossierId === id);
+    return [{ ...d, attached: (last?.payload as { reason?: unknown } | null)?.reason === "ATTACHED" }];
+  });
 }
 
 export async function listMandants(organizationId: string) {
@@ -55,6 +85,25 @@ export async function listMandants(organizationId: string) {
     include: { conventions: { orderBy: { validFrom: "desc" } }, _count: { select: { dossiers: true } } },
     orderBy: { name: "asc" },
   });
+}
+
+export async function getMandant(organizationId: string, id: string) {
+  return db.mandant.findFirst({ where: { id, organizationId } });
+}
+
+/** Débiteur d'un dossier et l'ensemble de ses dossiers chez ce mandant (le débiteur leur est commun). */
+export async function getDossierDebtor(organizationId: string, dossierId: string) {
+  const dossier = await db.dossier.findFirst({
+    where: { id: dossierId, organizationId },
+    select: { id: true, reference: true, status: true, mandantId: true, debtor: true, mandant: { select: { name: true } } },
+  });
+  if (!dossier) return null;
+  const dossiers = await db.dossier.findMany({
+    where: { organizationId, mandantId: dossier.mandantId, debtorId: dossier.debtor.id },
+    select: { id: true, reference: true, status: true },
+    orderBy: { openedAt: "asc" },
+  });
+  return { ...dossier, dossiers };
 }
 
 export async function dashboardStats(organizationId: string) {

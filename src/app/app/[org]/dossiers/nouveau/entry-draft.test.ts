@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { DossierEntrySchema } from "@/lib/domain/dossier-entry-schema";
-import { draftKey, draftToInput, draftToProbe, emptyDraft, entryReducer, stepErrors, visibleDebtorInfo, type EntryAction, type EntryDraft } from "./entry-draft";
+import {
+  claimToInvoiceDraft, debtorDraftToEntry, debtorToDraft, draftKey, draftToInput, draftToProbe, emptyDraft, entryReducer,
+  invoiceToClaimEntry, stepErrors, visibleDebtorInfo, type EntryAction, type EntryDraft, type StoredClaim,
+} from "./entry-draft";
 
 const TODAY = "2026-11-28";
 
@@ -187,5 +190,46 @@ describe("stepErrors", () => {
   it("un brouillon valide n'a aucune erreur d'étape", () => {
     const d = filledDraft();
     for (const s of [1, 2, 3, 4] as const) expect(stepErrors(d, s)).toEqual({});
+  });
+});
+
+describe("reprise d'une créance enregistrée (fiche dossier)", () => {
+  const stored: StoredClaim = {
+    invoiceRef: "F-1", label: "Prestations", originDate: "2026-06-01", entrustedAt: "2026-11-01", hasEnforceableTitle: false,
+    lines: [
+      { component: "PRINCIPAL", amount: 100000 },
+      { component: "FIXED_INDEMNITY", amount: 4000 },
+      { component: "INTEREST", amount: 1234 },
+    ],
+  };
+
+  it("en relance, renvoie les lignes dans le même ordre, en même nombre et de même nature", () => {
+    const inv = claimToInvoiceDraft(stored, "COMPANY", true);
+    expect(inv.fixedIndemnity).toBe(false);
+    const entry = invoiceToClaimEntry(inv, "COMPANY");
+    expect(entry.lines).toEqual([
+      { component: "PRINCIPAL", amount: "1000,00" },
+      { component: "FIXED_INDEMNITY", amount: "40,00" },
+      { component: "INTEREST", amount: "12,34" },
+    ]);
+    expect(entry).toMatchObject({ invoiceRef: "F-1", originDate: "2026-06-01", entrustedAt: "2026-11-01" });
+  });
+
+  it("avant relance, l'indemnité de 40 € d'une entreprise repasse par sa case", () => {
+    const inv = claimToInvoiceDraft(stored, "COMPANY", false);
+    expect(inv.fixedIndemnity).toBe(true);
+    expect(inv.lines.map((l) => l.component)).toEqual(["PRINCIPAL", "INTEREST"]);
+    expect(invoiceToClaimEntry(inv, "COMPANY").lines.map((l) => l.component)).toEqual(["PRINCIPAL", "INTEREST", "FIXED_INDEMNITY"]);
+  });
+
+  it("le débiteur enregistré revient tel quel après aller-retour par le brouillon", () => {
+    const draft = debtorToDraft({
+      type: "COMPANY", name: "Société Test", siren: "123456789", clientRef: null, emails: ["a@test.invalid"], phones: [],
+      addressLine1: "1 rue A", addressLine2: null, postalCode: "75001", city: "Paris", country: "FR",
+    });
+    expect(debtorDraftToEntry(draft)).toEqual({
+      type: "COMPANY", name: "Société Test", siren: "123456789", clientRef: "", emails: ["a@test.invalid"], phones: [],
+      address: { addressLine1: "1 rue A", addressLine2: null, postalCode: "75001", city: "Paris", country: "FR" },
+    });
   });
 });

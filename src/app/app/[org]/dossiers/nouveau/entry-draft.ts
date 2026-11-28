@@ -2,7 +2,7 @@
 // « use client », ni db ni server-only) : importable par la page serveur (cookie) et testable.
 import { z } from "zod";
 import { checkComponent, FIXED_INDEMNITY_CENTS } from "@/lib/domain/claims";
-import { DossierEntrySchema, type DossierEntryInput } from "@/lib/domain/dossier-entry-schema";
+import { DossierEntrySchema, type ClaimEntry, type DebtorEntry, type DossierEntryInput } from "@/lib/domain/dossier-entry-schema";
 import { normalizeRefKey, normalizeSiren, parseAmountCents, parseDateOnly } from "@/lib/domain/normalize";
 import type { ClaimComponent, DebtorType } from "@/lib/domain/types";
 
@@ -207,8 +207,9 @@ function buildDebtor(d: DebtorDraft): DossierEntryInput["debtor"] {
   };
 }
 
-function buildInvoices(draft: EntryDraft): DossierEntryInput["invoices"] {
-  return draft.invoices.map((inv) => ({
+/** Facture du brouillon → créance saisie (les lignes gardent leur ordre ; l'indemnité cochée vient en dernier). */
+export function invoiceToClaimEntry(inv: InvoiceDraft, debtorType: DebtorType): ClaimEntry {
+  return {
     invoiceRef: inv.invoiceRef,
     label: inv.label,
     originDate: inv.originDate,
@@ -216,13 +217,77 @@ function buildInvoices(draft: EntryDraft): DossierEntryInput["invoices"] {
     hasEnforceableTitle: inv.hasEnforceableTitle,
     lines: [
       ...inv.lines.map((l) => ({ component: l.component, amount: l.amount.trim() })),
-      ...(draft.debtor.type === "COMPANY" && inv.fixedIndemnity
+      ...(debtorType === "COMPANY" && inv.fixedIndemnity
         ? [{ component: "FIXED_INDEMNITY" as const, amount: centsToInput(FIXED_INDEMNITY_CENTS) }] : []),
     ],
     ...(inv.chosenConventionId !== undefined && { chosenConventionId: inv.chosenConventionId }),
     ...(inv.chosenDossierId !== undefined && { chosenDossierId: inv.chosenDossierId }),
-  }));
+  };
 }
+
+function buildInvoices(draft: EntryDraft): DossierEntryInput["invoices"] {
+  return draft.invoices.map((inv) => invoiceToClaimEntry(inv, draft.debtor.type));
+}
+
+/** Débiteur du brouillon → coordonnées envoyées à la modification d'un débiteur existant. */
+export function debtorDraftToEntry(d: DebtorDraft): Omit<DebtorEntry, "existingDebtorId"> {
+  const entry = buildDebtor({ ...d, existingDebtorId: undefined });
+  delete entry.existingDebtorId;
+  return entry;
+}
+
+// ───────────── Reprise de données enregistrées ─────────────
+
+type StoredDebtor = {
+  type: DebtorType; name: string; siren: string | null; clientRef: string | null; emails: string[]; phones: string[];
+  addressLine1: string | null; addressLine2: string | null; postalCode: string | null; city: string | null; country: string;
+};
+
+/** Débiteur enregistré → champs du brouillon (emails et téléphones séparés par des virgules). */
+export function debtorToDraft(d: StoredDebtor): Omit<DebtorDraft, "existingDebtorId"> {
+  return {
+    type: d.type, name: d.name, siren: d.siren ?? "", clientRef: d.clientRef ?? "",
+    emails: d.emails.join(", "), phones: d.phones.join(", "),
+    addressLine1: d.addressLine1 ?? "", addressLine2: d.addressLine2 ?? "",
+    postalCode: d.postalCode ?? "", city: d.city ?? "", country: d.country,
+  };
+}
+
+export type StoredClaim = {
+  invoiceRef: string; label: string;
+  originDate: string; entrustedAt: string; // AAAA-MM-JJ
+  hasEnforceableTitle: boolean;
+  lines: { component: ClaimComponent; amount: number }[]; // dans l'ordre des identifiants de ligne
+};
+
+/**
+ * Créance enregistrée → facture du brouillon. `keepLines` (dossier en relance) garde chaque ligne,
+ * indemnité comprise, dans l'ordre reçu : le serveur rapproche les lignes par position. Sinon
+ * l'indemnité de 40 € d'une entreprise repasse par sa case, comme à la saisie.
+ */
+export function claimToInvoiceDraft(c: StoredClaim, debtorType: DebtorType, keepLines: boolean): InvoiceDraft {
+  const asBox = (l: { component: ClaimComponent; amount: number }) =>
+    !keepLines && debtorType === "COMPANY" && l.component === "FIXED_INDEMNITY" && l.amount === FIXED_INDEMNITY_CENTS;
+  const lines = c.lines.filter((l) => !asBox(l));
+  return {
+    key: newKey("f"),
+    invoiceRef: c.invoiceRef, label: c.label, originDate: c.originDate, entrustedAt: c.entrustedAt,
+    hasEnforceableTitle: c.hasEnforceableTitle,
+    fixedIndemnity: c.lines.some(asBox),
+    lines: lines.length > 0
+      ? lines.map((l) => ({ key: newKey("l"), component: l.component, amount: centsToInput(l.amount) }))
+      : [emptyLine()],
+  };
+}
+
+/** Brouillon d'une seule facture (ajout ou modification depuis la fiche), pour réutiliser le bloc facture. */
+export function singleInvoiceDraft(debtorType: DebtorType, invoice: InvoiceDraft): EntryDraft {
+  const empty = emptyDraft(invoice.entrustedAt);
+  return { mandantId: "", debtor: { ...empty.debtor, type: debtorType }, invoices: [invoice] };
+}
+
+/** Facture vierge (ajout d'une créance depuis la fiche). */
+export const blankInvoice = (today: string): InvoiceDraft => emptyInvoice(today);
 
 export type WizardStep = 1 | 2 | 3 | 4;
 

@@ -18,8 +18,14 @@ export function Field({ label, error, className, children }: { label: string; er
 
 const RULE_LABELS = { CLIENT_REF: "même code client", SIREN: "même SIREN", CONSUMER_CONTACT: "même nom et un contact commun" } as const;
 
-/** Bloc débiteur : type, identité, contacts, adresse, et proposition de débiteur déjà connu. */
-export function DebtorFields({ entry }: { entry: EntryController }) {
+/** Ce dont le bloc débiteur a besoin hors propositions (modification d’un débiteur existant). */
+export type DebtorEditor = Pick<EntryController, "draft" | "apply" | "fieldErrors"> & { probe?: () => void };
+
+/**
+ * Bloc débiteur : type, identité, contacts, adresse. `identityLock` grise le type et le SIREN avec
+ * la raison ; `children` vient sous l’adresse (la saisie y place la proposition de débiteur connu).
+ */
+export function DebtorFieldset({ entry, identityLock, children }: { entry: DebtorEditor; identityLock?: string; children?: ReactNode }) {
   const { draft, fieldErrors: errors } = entry;
   const d = draft.debtor;
   const set = (patch: Partial<Omit<DebtorDraft, "existingDebtorId">>) => entry.apply({ type: "setDebtor", patch });
@@ -35,17 +41,18 @@ export function DebtorFields({ entry }: { entry: EntryController }) {
       <fieldset className="flex gap-4 text-sm">
         <legend className="label">Type de débiteur</legend>
         {([["COMPANY", "Entreprise"], ["CONSUMER", "Particulier"]] as const).map(([value, label]) => (
-          <label key={value} className="flex items-center gap-1.5">
-            <input type="radio" name="debtorType" checked={d.type === value} onChange={() => set({ type: value })} />
+          <label key={value} className={`flex items-center gap-1.5 ${identityLock ? "text-slate-400" : ""}`}>
+            <input type="radio" name="debtorType" disabled={identityLock !== undefined} checked={d.type === value} onChange={() => set({ type: value })} />
             {label}
           </label>
         ))}
       </fieldset>
+      {identityLock && <p className="text-xs text-slate-500">{identityLock}</p>}
 
       <Field label="Nom / raison sociale" error={errors["debtor.name"]}><input {...text("name", true)} /></Field>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {d.type === "COMPANY" && (
-          <Field label="SIREN" error={errors["debtor.siren"]}><input {...text("siren", true)} inputMode="numeric" /></Field>
+          <Field label="SIREN" error={errors["debtor.siren"]}><input {...text("siren", true)} inputMode="numeric" disabled={identityLock !== undefined} /></Field>
         )}
         <Field label="Code client chez le mandant" error={errors["debtor.clientRef"]}><input {...text("clientRef", true)} /></Field>
       </div>
@@ -64,9 +71,14 @@ export function DebtorFields({ entry }: { entry: EntryController }) {
         </div>
       </fieldset>
 
-      <DebtorMatch entry={entry} />
+      {children}
     </div>
   );
+}
+
+/** Bloc débiteur de la saisie, avec la proposition de débiteur déjà connu. */
+export function DebtorFields({ entry }: { entry: EntryController }) {
+  return <DebtorFieldset entry={entry}><DebtorMatch entry={entry} /></DebtorFieldset>;
 }
 
 /** Débiteur déjà connu chez ce mandant : « Oui, c'est lui » / « Non », et erreurs bloquantes. */

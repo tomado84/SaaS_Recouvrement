@@ -3,16 +3,40 @@
 import { useActionState } from "react";
 import { createMandant } from "@/app/actions/mandants";
 
+export type MandantContactValues = {
+  name: string; siren: string; email: string;
+  addressLine1: string; addressLine2: string; postalCode: string; city: string; country: string;
+};
+
+/** Nom, SIREN, email et adresse postale du mandant (champs nommés, lus par FormData). */
+export function MandantContactFields({ values }: { values?: MandantContactValues }) {
+  return (
+    <>
+      <div><label className="label">Raison sociale</label><input name="name" className="input" required defaultValue={values?.name} /></div>
+      <div className="grid grid-cols-2 gap-2">
+        <div><label className="label">SIREN</label><input name="siren" className="input" inputMode="numeric" defaultValue={values?.siren} /></div>
+        <div><label className="label">Email</label><input name="email" type="email" className="input" defaultValue={values?.email} /></div>
+      </div>
+      <fieldset className="space-y-2">
+        <legend className="label">Adresse postale</legend>
+        <input name="addressLine1" className="input" placeholder="Numéro et voie" aria-label="Adresse ligne 1" defaultValue={values?.addressLine1} />
+        <input name="addressLine2" className="input" placeholder="Complément" aria-label="Adresse ligne 2" defaultValue={values?.addressLine2} />
+        <div className="grid grid-cols-3 gap-2">
+          <input name="postalCode" className="input" placeholder="Code postal" aria-label="Code postal" defaultValue={values?.postalCode} />
+          <input name="city" className="input col-span-2" placeholder="Ville" aria-label="Ville" defaultValue={values?.city} />
+        </div>
+        <input name="country" className="input w-24" placeholder="Pays" aria-label="Pays (code à 2 lettres)" maxLength={2} defaultValue={values?.country ?? "FR"} />
+      </fieldset>
+    </>
+  );
+}
+
 export function MandantForm({ orgSlug }: { orgSlug: string }) {
   const [state, action, pending] = useActionState(createMandant, undefined);
   return (
     <form action={action} className="space-y-3">
       <input type="hidden" name="orgSlug" value={orgSlug} />
-      <div><label className="label">Raison sociale</label><input name="name" className="input" required /></div>
-      <div className="grid grid-cols-2 gap-2">
-        <div><label className="label">SIREN</label><input name="siren" className="input" inputMode="numeric" /></div>
-        <div><label className="label">Email</label><input name="email" type="email" className="input" /></div>
-      </div>
+      <MandantContactFields />
       <fieldset className="space-y-3 rounded-md border border-slate-200 p-3">
         <legend className="px-1 text-xs font-medium text-slate-600">Convention de recouvrement (R124-3)</legend>
         <div className="grid grid-cols-2 gap-2">

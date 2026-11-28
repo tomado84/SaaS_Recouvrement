@@ -49,9 +49,9 @@ export type EntryController = {
   choose: (index: number, patch: Pick<InvoiceDraft, "chosenConventionId" | "chosenDossierId">) => void;
 };
 
-function useEntryController(orgSlug: string, today: string, mandants: MandantOption[]): EntryController {
+function useEntryController(orgSlug: string, today: string, mandants: MandantOption[], initialDraft?: EntryDraft): EntryController {
   const router = useRouter();
-  const [initial] = useState(() => emptyDraft(today));
+  const [initial] = useState(() => initialDraft ?? emptyDraft(today));
   const [draft, dispatch] = useReducer(entryReducer, initial);
   // Dernier brouillon connu, tenu à jour par `apply` (seul point de modification) : les suites
   // asynchrones (après un await) partent du brouillon réel et non de celui capturé au clic.
@@ -189,11 +189,12 @@ function rememberMode(mode: EntryMode) {
   document.cookie = `${ENTRY_MODE_COOKIE}=${mode}; max-age=${60 * 60 * 24 * 365}; path=/; SameSite=Lax`;
 }
 
-export function EntryShell({ orgSlug, today, mandants, initialMode }: {
-  orgSlug: string; today: string; mandants: MandantOption[]; initialMode: EntryMode;
+/** `initialDraft` : saisie préremplie (« Créer un nouveau dossier » depuis une fiche). */
+export function EntryShell({ orgSlug, today, mandants, initialMode, initialDraft }: {
+  orgSlug: string; today: string; mandants: MandantOption[]; initialMode: EntryMode; initialDraft?: EntryDraft;
 }) {
   const [mode, setMode] = useState<EntryMode>(initialMode);
-  const entry = useEntryController(orgSlug, today, mandants);
+  const entry = useEntryController(orgSlug, today, mandants, initialDraft);
   // L'étape vit ici : passer en mode formulaire démonte l'assistant sans perdre où l'on en était.
   const [step, setStep] = useState<WizardStep>(1);
   const [maxStep, setMaxStep] = useState<WizardStep>(1); // étape la plus avancée atteinte

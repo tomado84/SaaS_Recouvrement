@@ -17,13 +17,21 @@ export function InvoiceFields({ entry }: { entry: EntryController }) {
   );
 }
 
+/** Ce dont le bloc facture a besoin : la saisie complète, ou une seule créance éditée depuis la fiche. */
+export type InvoiceEditor = Pick<EntryController, "draft" | "apply" | "fieldErrors" | "today" | "review" | "stale">;
+
 /** Erreurs du serveur sur cette facture, tant que la vérification affichée correspond à la saisie. */
-function serverErrors(entry: EntryController, index: number): string[] {
+function serverErrors(entry: InvoiceEditor, index: number): string[] {
   if (!entry.review || entry.stale) return [];
   return entry.review.preview.invoiceErrors.find((e) => e.index === index)?.messages ?? [];
 }
 
-export function InvoiceCard({ entry, invoice: inv, index: i }: { entry: EntryController; invoice: InvoiceDraft; index: number }) {
+/**
+ * `lock` (dossier en relance) : seuls le libellé et les montants restent modifiables ; les autres
+ * champs sont grisés avec la raison, et aucune ligne ne peut être ajoutée ni retirée.
+ */
+export function InvoiceCard({ entry, invoice: inv, index: i, lock }: { entry: InvoiceEditor; invoice: InvoiceDraft; index: number; lock?: string }) {
+  const locked = lock !== undefined;
   const { draft, fieldErrors: errors } = entry;
   const p = `invoices.${i}`;
   const set = (patch: Partial<Omit<InvoiceDraft, "key" | "lines">>) => entry.apply({ type: "setInvoice", index: i, patch });
@@ -40,22 +48,23 @@ export function InvoiceCard({ entry, invoice: inv, index: i }: { entry: EntryCon
           </button>
         )}
       </div>
+      {locked && <p className="text-xs text-slate-500">{lock}</p>}
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <Field label="Facture n°" error={errors[`${p}.invoiceRef`]}>
-          <input className="input" value={inv.invoiceRef} onChange={(e) => set({ invoiceRef: e.target.value })} />
+          <input className="input" disabled={locked} value={inv.invoiceRef} onChange={(e) => set({ invoiceRef: e.target.value })} />
         </Field>
         <Field label="Libellé" error={errors[`${p}.label`]}>
           <input className="input" value={inv.label} onChange={(e) => set({ label: e.target.value })} />
         </Field>
         <Field label="Exigible le" error={errors[`${p}.originDate`]}>
-          <input type="date" className="input" value={inv.originDate} max={entry.today} onChange={(e) => set({ originDate: e.target.value })} />
+          <input type="date" className="input" disabled={locked} value={inv.originDate} max={entry.today} onChange={(e) => set({ originDate: e.target.value })} />
         </Field>
         <Field label="Prise en charge le" error={errors[`${p}.entrustedAt`]}>
-          <input type="date" className="input" value={inv.entrustedAt} max={entry.today} onChange={(e) => set({ entrustedAt: e.target.value })} />
+          <input type="date" className="input" disabled={locked} value={inv.entrustedAt} max={entry.today} onChange={(e) => set({ entrustedAt: e.target.value })} />
         </Field>
       </div>
       <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={inv.hasEnforceableTitle} onChange={(e) => set({ hasEnforceableTitle: e.target.checked })} />
+        <input type="checkbox" disabled={locked} checked={inv.hasEnforceableTitle} onChange={(e) => set({ hasEnforceableTitle: e.target.checked })} />
         Titre exécutoire
       </label>
 
@@ -71,6 +80,7 @@ export function InvoiceCard({ entry, invoice: inv, index: i }: { entry: EntryCon
                 <select
                   className="input w-auto"
                   aria-label="Composante"
+                  disabled={locked}
                   value={line.component}
                   onChange={(e) => setLine({ component: e.target.value as typeof line.component })}
                 >
@@ -85,7 +95,7 @@ export function InvoiceCard({ entry, invoice: inv, index: i }: { entry: EntryCon
                   onChange={(e) => setLine({ amount: e.target.value })}
                 />
                 <span className="py-2 text-sm text-slate-500">€</span>
-                {inv.lines.length > 1 && (
+                {inv.lines.length > 1 && !locked && (
                   <button type="button" className="px-1 py-2 text-xs text-red-600 hover:underline" onClick={() => entry.apply({ type: "removeLine", index: i, line: j })}>
                     Retirer
                   </button>
@@ -96,12 +106,14 @@ export function InvoiceCard({ entry, invoice: inv, index: i }: { entry: EntryCon
             </div>
           );
         })}
-        <button type="button" className="text-sm text-indigo-600 hover:underline" onClick={() => entry.apply({ type: "addLine", index: i })}>
-          + Ajouter une ligne
-        </button>
+        {!locked && (
+          <button type="button" className="text-sm text-indigo-600 hover:underline" onClick={() => entry.apply({ type: "addLine", index: i })}>
+            + Ajouter une ligne
+          </button>
+        )}
       </div>
 
-      {draft.debtor.type === "COMPANY" && (
+      {draft.debtor.type === "COMPANY" && !locked && (
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={inv.fixedIndemnity} onChange={(e) => set({ fixedIndemnity: e.target.checked })} />
           Indemnité forfaitaire 40 €

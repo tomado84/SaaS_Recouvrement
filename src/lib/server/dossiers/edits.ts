@@ -38,7 +38,8 @@ import { syncCompleteness } from "./sync";
 
 type Tx = Prisma.TransactionClient;
 
-export type EditResult = { status: "OK" } | { status: "REFUSED"; message: string; existingDossierId?: string };
+/** `newDossier` : la créance relève d’un autre dossier (convention non applicable), à créer par la saisie. */
+export type EditResult = { status: "OK" } | { status: "REFUSED"; message: string; existingDossierId?: string; newDossier?: true };
 
 const OK: EditResult = { status: "OK" };
 const refused = (message: string, existingDossierId?: string): EditResult =>
@@ -148,9 +149,11 @@ export async function addClaim(actor: EntryActor, dossierId: string, claim: Clai
       select: { id: true, validFrom: true, validTo: true, debtorScope: true, oneDossierPerClaim: true },
     });
     if (applicableConventions([convention], entrustedAt, debtorType).length === 0)
-      return refused(
-        `La convention de ce dossier ne s'applique pas à une créance prise en charge le ${formatDateOnly(entrustedAt)} : créez un nouveau dossier pour cette facture.`,
-      );
+      return {
+        status: "REFUSED",
+        message: `La convention de ce dossier ne s'applique pas à une créance prise en charge le ${formatDateOnly(entrustedAt)} : créez un nouveau dossier pour cette facture.`,
+        newDossier: true,
+      };
 
     const duplicate = await entrustedRefusal(tx, organizationId, mandantId, invoiceKey!);
     if (duplicate) return duplicate;

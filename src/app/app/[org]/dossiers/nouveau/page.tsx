@@ -1,13 +1,15 @@
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { formatDateOnly } from "@/lib/domain/normalize";
+import { db } from "@/lib/server/db";
 import { listMandants } from "@/lib/server/queries";
 import { requireOrg } from "@/lib/server/tenant";
-import { ENTRY_MODE_COOKIE, parseEntryMode, type MandantOption } from "./entry-draft";
+import { debtorToDraft, emptyDraft, ENTRY_MODE_COOKIE, parseEntryMode, type EntryDraft, type MandantOption } from "./entry-draft";
 import { EntryShell } from "./entry-shell";
 
-export default async function NouveauDossierPage({ params }: PageProps<"/app/[org]/dossiers/nouveau">) {
+export default async function NouveauDossierPage({ params, searchParams }: PageProps<"/app/[org]/dossiers/nouveau">) {
   const { org: slug } = await params;
+  const sp = await searchParams;
   const ctx = await requireOrg(slug);
   const back = <Link href={`/app/${slug}/dossiers`} className="text-sm text-indigo-600 hover:underline">← Dossiers</Link>;
 
@@ -36,6 +38,16 @@ export default async function NouveauDossierPage({ params }: PageProps<"/app/[or
   // « Aujourd'hui » au jour UTC, comme le contrôle serveur des dates futures.
   const today = new Date().toISOString().slice(0, 10);
 
+  // Préremplissage (« Créer un nouveau dossier » depuis une fiche) : mandant et débiteur de l'agence uniquement.
+  let initialDraft: EntryDraft | undefined;
+  const mandantId = typeof sp.mandant === "string" ? sp.mandant : "";
+  if (mandants.some((m) => m.id === mandantId)) {
+    initialDraft = { ...emptyDraft(today), mandantId };
+    const debtorId = typeof sp.debiteur === "string" ? sp.debiteur : "";
+    const debtor = debtorId === "" ? null : await db.debtor.findFirst({ where: { id: debtorId, organizationId: ctx.org.id, mandantId } });
+    if (debtor) initialDraft.debtor = { ...debtorToDraft(debtor), existingDebtorId: debtor.id };
+  }
+
   return (
     <div className="space-y-4">
       <div>
@@ -47,7 +59,7 @@ export default async function NouveauDossierPage({ params }: PageProps<"/app/[or
           Aucun mandant dans cette agence. <Link href={`/app/${slug}/mandants`} className="text-indigo-600 hover:underline">Créer un mandant</Link>
         </p>
       ) : (
-        <EntryShell orgSlug={slug} today={today} mandants={mandants} initialMode={mode} />
+        <EntryShell orgSlug={slug} today={today} mandants={mandants} initialMode={mode} initialDraft={initialDraft} />
       )}
     </div>
   );

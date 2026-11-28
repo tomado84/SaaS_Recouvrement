@@ -1,3 +1,5 @@
+import Link from "next/link";
+import { isPostalAddressComplete } from "@/lib/domain/normalize";
 import { listMandants } from "@/lib/server/queries";
 import { requireOrg } from "@/lib/server/tenant";
 import { MandantForm } from "./mandant-form";
@@ -20,7 +22,14 @@ export default async function MandantsPage({ params }: PageProps<"/app/[org]/man
                 const c = m.conventions[0];
                 return (
                   <tr key={m.id} className="border-b border-slate-100">
-                    <td className="px-4 py-2 font-medium">{m.name}<div className="text-xs font-normal text-slate-400">{m.siren && `SIREN ${m.siren}`}</div></td>
+                    <td className="px-4 py-2 font-medium">
+                      {m.name}
+                      <div className="text-xs font-normal text-slate-400">{m.siren && `SIREN ${m.siren}`}</div>
+                      {!isPostalAddressComplete(m) && <div className="text-xs font-normal text-amber-700">Adresse postale incomplète</div>}
+                      {ctx.can("mandant.write") && (
+                        <Link href={`/app/${slug}/mandants/${m.id}`} className="text-xs font-normal text-indigo-600 hover:underline">Modifier les coordonnées</Link>
+                      )}
+                    </td>
                     <td className="px-4 py-2">{c?.reference ?? <span className="text-red-600">Aucune</span>}</td>
                     <td className="px-4 py-2">{c?.debtorScope}</td>
                     <td className="px-4 py-2 text-right tabular-nums">{c ? `${(c.feeRateBps / 100).toFixed(2)} %` : "—"}</td>

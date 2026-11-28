@@ -1,17 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import type { AttachmentAlert, EntryTarget } from "@/lib/domain/dossier-grouping";
+import type { EntryTarget } from "@/lib/domain/dossier-grouping";
 import { normalizeRefKey } from "@/lib/domain/normalize";
+import { ALERT_LABELS } from "../labels";
 import { conventionLabel, type ConventionOption } from "./entry-draft";
 import type { EntryController } from "./entry-shell";
-
-export const ALERT_LABELS: Record<AttachmentAlert, string> = {
-  INSOLVENCY_DECLARE: "Débiteur en procédure collective : cette créance doit aussi être déclarée.",
-  JUDICIAL_SEPARATE: "Un dossier de ce débiteur est au judiciaire : nouveau dossier séparé.",
-  RENEGOTIATE: "Promesse ou échéancier en cours : à renégocier avec le débiteur.",
-  DISPUTE_OPEN: "Litige en cours sur ce dossier.",
-};
 
 /** Récapitulatif facture par facture, choix demandés, puis « Créer le dossier ». */
 export function EntryReview({ entry }: { entry: EntryController }) {

@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import { debtorToDraft } from "@/app/app/[org]/dossiers/nouveau/entry-draft";
 import { DossierEntrySchema, type DossierEntryInput } from "@/lib/domain/dossier-entry-schema";
 import { db } from "@/lib/server/db";
 import { commitDossierEntry, previewDossierEntry, type EntryPreview, type EntryResult } from "@/lib/server/dossiers/entry";
@@ -91,13 +92,6 @@ export async function loadDebtorAction(
     if (!parsed.success) return { error: invalidMessage(parsed.error) };
     const d = await db.debtor.findFirst({ where: { id: parsed.data.debtorId, organizationId: ctx.org.id, mandantId: parsed.data.mandantId } });
     if (!d) return { error: "Débiteur introuvable chez ce mandant." };
-    return {
-      debtor: {
-        type: d.type, name: d.name, siren: d.siren ?? "", clientRef: d.clientRef ?? "",
-        emails: d.emails.join(", "), phones: d.phones.join(", "),
-        addressLine1: d.addressLine1 ?? "", addressLine2: d.addressLine2 ?? "",
-        postalCode: d.postalCode ?? "", city: d.city ?? "", country: d.country,
-      },
-    };
+    return { debtor: debtorToDraft(d) };
   });
 }
