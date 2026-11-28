@@ -1,7 +1,7 @@
-# Sprint 1 — note de reprise (fin de session du 27 novembre 2026)
+# Sprint 1 — note de reprise (mise à jour le 28 novembre 2026)
 
 > À lire en premier à la prochaine session, avec le [plan](2026-11-27-phase1-sprint1-securite-equipe.md) et le [design](../specs/2026-11-27-phase1-sprint1-securite-equipe-design.md).
-> Branche : `feat/phase1-securite-equipe` (poussée, PR ouverte vers `main`). Dernier commit des tâches : `d232e91`.
+> Branche : `feat/phase1-securite-equipe` (poussée). **Sprint 1 terminé** (tâches 1 à 13, revue finale, vague de corrections). PR vers `main` pas encore ouverte (à créer depuis GitHub). Prochaine étape : design du sprint 2 (import de portefeuille) via `superpowers:brainstorming`.
 
 ## Où on en est
 
@@ -21,15 +21,15 @@
 | 12 Scripts d'administration | ✅ | `73e083c` |
 | 13 CI, documentation, vérification finale | ✅ | `fc3777f` |
 | Revue finale de la branche : corrections | ✅ (voir ci-dessous) | `4ea8714` … dernier commit de la passe |
-| Passe de corrections mineures (liste plus bas) | ⏳ | |
+| Corrections mineures restantes (liste plus bas) | ⏳ reportées | |
 
-État vérifié à l'arrêt : 103 tests verts, typecheck, lint et build OK. Connexion `responsable@demo.test` → `/login/2fa` → code TOTP → tableau de bord vérifiée dans le navigateur.
+État vérifié le 28/11 (tête `f27e98b`) : 210 tests verts, typecheck, lint et build OK. Vérifiés au navigateur : invitation → création de compte → enrôlement 2FA → agence ; mot de passe oublié ; Mon compte ; Équipe ; déconnexion.
 
 ## Comment reprendre
 
 1. Démarrer Postgres (voir « Environnement local ») et `git switch feat/phase1-securite-equipe`.
-2. Lancer `superpowers:subagent-driven-development` sur le plan, en reprenant **à la tâche 9**. Le registre détaillé de la session précédente est dans `.superpowers/sdd/2026-11-27-phase1-sprint1-securite-equipe/progress.md` (ignoré par git, présent seulement sur ce poste) ; les décisions qui comptent pour la suite sont recopiées ci-dessous.
-3. Après la tâche 13 : revue finale de toute la branche, puis passe sur les corrections mineures listées plus bas.
+2. Ouvrir la PR vers `main` si ce n'est pas fait (texte prêt dans `PR-sprint1-securite-equipe.md`, hors dépôt, à mettre à jour : il décrit encore la moitié du sprint).
+3. Sprint 2 : repartir de `superpowers:brainstorming` (design séparé). Le registre détaillé du sprint 1 est dans `.superpowers/sdd/2026-11-27-phase1-sprint1-securite-equipe/progress.md` (ignoré par git, présent seulement sur ce poste) ; les décisions qui comptent pour la suite sont recopiées ci-dessous.
 
 ## Décisions prises en cours d'exécution (valables pour les tâches 9 à 13)
 
