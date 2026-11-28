@@ -11,6 +11,7 @@ import {
   createInvitation,
   INVITATION_INVALID,
   lookupInvitation,
+  replaceOtherOwnerInvitations,
   reserveInvitationAttempt,
   revokeInvitation,
 } from "@/lib/server/auth/invitations";
@@ -111,6 +112,36 @@ describe.skipIf(!hasDb)("invitations", () => {
       expect(old.revokedAt).not.toBeNull();
       const res = await acceptInvitationNewAccount(first, { name: "Ancien", password: PASSWORD }, freshMeta());
       expect(res).toEqual({ ok: false, error: GENERIC });
+    });
+
+    it("un ADMIN qui réinvite l'email d'une invitation OWNER en attente est refusé ; l'invitation OWNER reste valable", async () => {
+      const org = await createTestOrg();
+      const { user: admin } = await createTestUser({ orgId: org.id, role: "ADMIN" });
+      const email = freshEmail();
+      const ownerToken = await invite(org.id, email, "OWNER");
+
+      const r = await createInvitation({ orgId: org.id, email: email.toUpperCase(), role: "AGENT", invitedBy: { userId: admin.id, role: "ADMIN" } });
+      expect(r).toEqual({ ok: false, error: "Vous ne pouvez pas inviter quelqu'un avec ce rôle." });
+      expect(await lookupInvitation(ownerToken)).toMatchObject({ email, role: "OWNER" });
+      expect(await db.invitation.count({ where: { organizationId: org.id, email } })).toBe(1);
+    });
+
+    it("un OWNER qui réinvite le même email remplace l'invitation et audite invitation.revoked", async () => {
+      const org = await createTestOrg();
+      const { user: owner } = await createTestUser({ orgId: org.id, role: "OWNER" });
+      const email = freshEmail();
+      const first = await invite(org.id, email, "ADMIN");
+      const old = await db.invitation.findUniqueOrThrow({ where: { tokenHash: sha256(first) } });
+
+      const r = await createInvitation({ orgId: org.id, email, role: "AGENT", invitedBy: { userId: owner.id, role: "OWNER" } });
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(await lookupInvitation(first)).toBeNull();
+      const created = await db.invitation.findUniqueOrThrow({ where: { tokenHash: sha256(tokenOf(r.link)) } });
+      const logs = await db.auditLog.findMany({ where: { organizationId: org.id, action: "invitation.revoked" } });
+      expect(logs).toHaveLength(1);
+      expect(logs[0].userId).toBe(owner.id);
+      expect(logs[0].metadata).toEqual({ invitationId: old.id, replacedBy: created.id });
     });
 
     it("refuse une adresse email invalide", async () => {
@@ -285,6 +316,24 @@ describe.skipIf(!hasDb)("invitations", () => {
       expect(await lookupInvitation(token)).not.toBeNull();
       await revokeInvitation(org.id, inv.id);
       expect(await lookupInvitation(token)).toBeNull();
+    });
+  });
+
+  describe("replaceOtherOwnerInvitations (script --renvoyer)", () => {
+    it("révoque les autres invitations OWNER en attente et audite chacune", async () => {
+      const org = await createTestOrg();
+      const oldOwner = await invite(org.id, freshEmail(), "OWNER");
+      const agent = await invite(org.id, freshEmail(), "AGENT");
+      const kept = await invite(org.id, freshEmail(), "OWNER");
+      const oldRow = await db.invitation.findUniqueOrThrow({ where: { tokenHash: sha256(oldOwner) } });
+      const keptRow = await db.invitation.findUniqueOrThrow({ where: { tokenHash: sha256(kept) } });
+
+      expect(await replaceOtherOwnerInvitations(org.id, sha256(kept))).toBe(1);
+      expect(await lookupInvitation(oldOwner)).toBeNull();
+      expect(await lookupInvitation(agent)).not.toBeNull();
+      expect(await lookupInvitation(kept)).not.toBeNull();
+      const logs = await db.auditLog.findMany({ where: { organizationId: org.id, action: "invitation.revoked" } });
+      expect(logs.map((l) => l.metadata)).toEqual([{ invitationId: oldRow.id, replacedBy: keptRow.id }]);
     });
   });
 

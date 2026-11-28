@@ -19,6 +19,7 @@ import type { ClientMeta } from "./sessions";
 export const INVITATION_INVALID = "Invitation invalide ou expirée. Demandez-en une nouvelle à votre agence.";
 export const INVITATION_TOO_MANY = "Trop de tentatives, réessayez plus tard.";
 export const ALREADY_MEMBER = "Cette personne est déjà membre de l'agence.";
+export const INVITE_ROLE_NOT_ALLOWED = "Vous ne pouvez pas inviter quelqu'un avec ce rôle.";
 export const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const BCRYPT_COST = 12;
 
@@ -61,7 +62,7 @@ export async function createInvitation(input: {
   if (!EmailSchema.safeParse(email).success) return { ok: false, error: "Adresse email invalide." };
   if (!ROLES.includes(input.role)) return { ok: false, error: "Rôle invalide." };
   if (input.invitedBy && !canManageRole(input.invitedBy.role, input.role)) {
-    return { ok: false, error: "Vous ne pouvez pas inviter quelqu'un avec ce rôle." };
+    return { ok: false, error: INVITE_ROLE_NOT_ALLOWED };
   }
 
   const org = await db.organization.findFirst({ where: { id: input.orgId, deletedAt: null }, select: { id: true, name: true } });
@@ -71,12 +72,24 @@ export async function createInvitation(input: {
 
   const token = generateToken();
   const now = new Date();
-  await db.$transaction(async (tx) => {
-    // Une seule invitation active par email et par agence : la précédente est révoquée.
-    await tx.invitation.updateMany({
+  const outcome = await db.$transaction(async (tx) => {
+    // Une seule invitation active par email et par agence : la précédente est révoquée. L'acteur doit
+    // pouvoir gérer le rôle de chaque invitation encore valable qu'il remplace (un ADMIN ne peut pas
+    // annuler ou rétrograder une invitation OWNER/ADMIN en réinvitant la même adresse).
+    const previous = await tx.invitation.findMany({
       where: { organizationId: org.id, email, acceptedAt: null, revokedAt: null },
-      data: { revokedAt: now },
+      select: { id: true, role: true, expiresAt: true },
     });
+    const invitedBy = input.invitedBy;
+    if (invitedBy && previous.some((p) => p.expiresAt > now && !canManageRole(invitedBy.role, p.role as Role))) {
+      return false;
+    }
+    if (previous.length > 0) {
+      await tx.invitation.updateMany({
+        where: { id: { in: previous.map((p) => p.id) }, revokedAt: null },
+        data: { revokedAt: now },
+      });
+    }
     const created = await tx.invitation.create({
       data: {
         organizationId: org.id,
@@ -96,7 +109,19 @@ export async function createInvitation(input: {
         metadata: { invitationId: created.id, email, role: input.role },
       },
     });
+    if (previous.length > 0) {
+      await tx.auditLog.createMany({
+        data: previous.map((p) => ({
+          organizationId: org.id,
+          userId: input.invitedBy?.userId ?? null,
+          action: "invitation.revoked",
+          metadata: { invitationId: p.id, replacedBy: created.id },
+        })),
+      });
+    }
+    return true;
   });
+  if (!outcome) return { ok: false, error: INVITE_ROLE_NOT_ALLOWED };
 
   const link = `${getAppUrl()}/invitation/${token}`;
   const inviter = input.invitedBy
@@ -244,4 +269,31 @@ export async function revokeInvitation(orgId: string, invitationId: string): Pro
     data: { revokedAt: new Date() },
   });
   return res.count === 1;
+}
+
+/**
+ * Script `agence:creer --renvoyer` : révoque les invitations de propriétaire encore en attente de
+ * l'agence (quel que soit l'email), sauf celle dont l'empreinte est `keepTokenHash`, et écrit un
+ * audit `invitation.revoked` pour chacune. Renvoie le nombre d'invitations remplacées.
+ */
+export async function replaceOtherOwnerInvitations(orgId: string, keepTokenHash: string): Promise<number> {
+  return db.$transaction(async (tx) => {
+    const now = new Date();
+    const keep = await tx.invitation.findUnique({ where: { tokenHash: keepTokenHash }, select: { id: true } });
+    const others = await tx.invitation.findMany({
+      where: { organizationId: orgId, role: "OWNER", acceptedAt: null, revokedAt: null, tokenHash: { not: keepTokenHash } },
+      select: { id: true },
+    });
+    if (others.length === 0) return 0;
+    await tx.invitation.updateMany({ where: { id: { in: others.map((o) => o.id) }, revokedAt: null }, data: { revokedAt: now } });
+    await tx.auditLog.createMany({
+      data: others.map((o) => ({
+        organizationId: orgId,
+        userId: null,
+        action: "invitation.revoked",
+        metadata: { invitationId: o.id, replacedBy: keep?.id ?? null },
+      })),
+    });
+    return others.length;
+  });
 }

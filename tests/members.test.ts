@@ -302,6 +302,9 @@ describe.skipIf(!hasDb)("membres de l'agence", () => {
       expect(all[0].revokedAt).not.toBeNull();
       expect(all[1].revokedAt).toBeNull();
       expect(all[1].role).toBe("MANAGER");
+      const logs = await auditOf(org.id, "invitation.revoked");
+      expect(logs).toHaveLength(1);
+      expect(logs[0].metadata).toEqual({ invitationId: first.id, replacedBy: all[1].id });
     });
 
     it("cancelInvitation révoque et audite invitation.revoked", async () => {

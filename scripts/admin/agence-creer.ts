@@ -21,7 +21,7 @@ run(async () => {
 
   // Imports après loadEnv : le client Prisma lit DATABASE_URL au chargement.
   const { db } = await import("../../src/lib/server/db");
-  const { createInvitation } = await import("../../src/lib/server/auth/invitations");
+  const { createInvitation, replaceOtherOwnerInvitations } = await import("../../src/lib/server/auth/invitations");
   const { normalizeEmail } = await import("../../src/lib/domain/auth-rules");
   const { sha256 } = await import("../../src/lib/server/crypto");
 
@@ -74,10 +74,7 @@ run(async () => {
 
     if (args.renvoyer) {
       // L'invitation de propriétaire encore active (même pour un autre email) est remplacée par la nouvelle.
-      await db.invitation.updateMany({
-        where: { organizationId: orgId, role: "OWNER", acceptedAt: null, revokedAt: null, tokenHash: { not: sha256(result.link.split("/invitation/")[1]) } },
-        data: { revokedAt: new Date() },
-      });
+      await replaceOtherOwnerInvitations(orgId, sha256(result.link.split("/invitation/")[1]));
     }
     console.log(args.renvoyer ? `Invitation renvoyée pour l'agence « ${orgName} » (${slug}).` : `Agence « ${orgName} » créée (${slug}).`);
     console.log(`Propriétaire invité : ${email} (lien valable 7 jours)`);
