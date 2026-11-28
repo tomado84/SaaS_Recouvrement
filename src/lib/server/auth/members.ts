@@ -4,6 +4,7 @@ import { isRole } from "@/lib/domain/roles";
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "../db";
 import { mfaResetByAdminEmail, sendMail } from "../mail";
+import { clearUserMfa } from "./admin-accounts";
 import { createInvitation, revokeInvitation } from "./invitations";
 import { logSecurityEvent } from "./security-events";
 import { revokeAllSessions } from "./sessions";
@@ -148,12 +149,7 @@ export async function resetMemberMfa(orgId: string, actor: Actor, targetUserId: 
     const others = await tx.membership.count({ where: { userId: targetUserId, organizationId: { not: orgId } } });
     if (others > 0) return fail(MULTI_ORG_MFA);
 
-    const user = await tx.user.update({
-      where: { id: targetUserId },
-      data: { totpSecretEnc: null, totpEnabledAt: null, totpLastStep: null },
-      select: { email: true },
-    });
-    await tx.backupCode.deleteMany({ where: { userId: targetUserId } });
+    const user = await clearUserMfa(tx, targetUserId);
     const org = await tx.organization.findUniqueOrThrow({ where: { id: orgId }, select: { name: true } });
     await tx.auditLog.create({
       data: { organizationId: orgId, userId: actor.userId, action: "member.mfa_reset", metadata: { targetUserId } },
