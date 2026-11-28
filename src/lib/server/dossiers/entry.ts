@@ -77,7 +77,7 @@ const trimOrNull = (s: string | null | undefined): string | null => {
 const uniq = (xs: string[]) => [...new Set(xs)];
 
 /** Champs du débiteur tels qu'ils seront enregistrés. */
-function debtorFields(d: DebtorEntry): DebtorFields {
+export function debtorFields(d: Omit<DebtorEntry, "existingDebtorId">): DebtorFields {
   const clientRef = trimOrNull(d.clientRef);
   const siren = d.type === "COMPANY" ? trimOrNull(d.siren) : null;
   return {
@@ -96,7 +96,7 @@ function debtorFields(d: DebtorEntry): DebtorFields {
   };
 }
 
-function snapshot(d: DebtorFields): DebtorFields {
+export function snapshot(d: DebtorFields): DebtorFields {
   return {
     type: d.type, name: d.name, siren: d.siren, clientRef: d.clientRef, clientRefKey: d.clientRefKey,
     emails: d.emails, phones: d.phones, addressLine1: d.addressLine1, addressLine2: d.addressLine2,
@@ -118,7 +118,7 @@ function keysOf(d: DebtorFields): DebtorKeys {
 
 // ───────────── Empreinte ─────────────
 
-function stableStringify(value: unknown): string {
+export function stableStringify(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
   if (value !== null && typeof value === "object") {
     const entries = Object.entries(value as Record<string, unknown>)
@@ -145,8 +145,8 @@ function fingerprintOf(debtorId: string | null, proposals: DebtorProposal[], deb
 type DossierRow = { id: string; reference: string; status: DossierStatus; conventionId: string; openedAt: Date };
 type PreviewContext = { preview: EntryPreview; existing: (DebtorFields & { id: string }) | null; dossiers: DossierRow[] };
 
-const DOSSIER_SELECT = { id: true, reference: true, status: true, conventionId: true, openedAt: true } as const;
-const DOSSIER_ORDER = [{ openedAt: "desc" as const }, { id: "asc" as const }];
+export const DOSSIER_SELECT = { id: true, reference: true, status: true, conventionId: true, openedAt: true } as const;
+export const DOSSIER_ORDER = [{ openedAt: "desc" as const }, { id: "asc" as const }];
 
 async function computePreview(client: Tx, organizationId: string, input: DossierEntryInput, now: Date): Promise<PreviewContext> {
   const { mandantId } = input;
@@ -239,7 +239,7 @@ async function computePreview(client: Tx, organizationId: string, input: Dossier
  * Erreurs bloquantes sur le débiteur : code client ou SIREN déjà porté par un autre débiteur du
  * mandant (unicité en base), type ou SIREN modifiés alors qu'un dossier ouvert est en relance (§9).
  */
-async function checkDebtor(
+export async function checkDebtor(
   client: Tx,
   organizationId: string,
   mandantId: string,
@@ -285,7 +285,7 @@ export async function lockMandant(tx: Tx, organizationId: string, mandantId: str
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
 }
 
-function isUniqueViolation(err: unknown): boolean {
+export function isUniqueViolation(err: unknown): boolean {
   return err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002";
 }
 
