@@ -9,8 +9,15 @@ import { PrismaClient, type ClaimComponent, type DossierStatus } from "../src/ge
 import { encrypt } from "../src/lib/server/crypto";
 import { currentTotp } from "../src/lib/server/auth/totp";
 import { DEMO_TOTP_SECRET } from "./demo-constants";
+import { seedGuardError } from "./seed-guard";
 
 export { DEMO_TOTP_SECRET };
+
+const guard = seedGuardError();
+if (guard) {
+  console.error(guard);
+  process.exit(1);
+}
 
 const db = new PrismaClient({ adapter: new PrismaPg(process.env.DATABASE_URL!) });
 
