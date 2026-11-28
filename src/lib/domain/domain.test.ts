@@ -126,6 +126,9 @@ describe("cycle de vie et droits", () => {
     expect(canTransition("CLOSED_PAID", "AMICABLE")).toBe(false);
     expect(canTransition("AMICABLE", "FORMAL_NOTICE")).toBe(true);
   });
+  it("un dossier prêt peut redevenir incomplet", () => {
+    expect(canTransition("READY", "INCOMPLETE")).toBe(true);
+  });
   it("seuls les responsables valident", () => {
     expect(can("AGENT", "dossier.approve")).toBe(false);
     expect(can("MANAGER", "dossier.approve")).toBe(true);
