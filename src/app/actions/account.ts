@@ -2,6 +2,7 @@
 
 import { refresh } from "next/cache";
 import { redirect } from "next/navigation";
+import { after } from "next/server";
 import { z } from "zod";
 import { regenerateBackupCodes } from "@/lib/server/auth/login";
 import {
@@ -30,10 +31,17 @@ async function requireVerifiedSession() {
 
 export type ForgotState = { message?: string } | undefined;
 
-/** Réponse toujours identique, que le compte existe ou non, et même si la limite est atteinte. */
+/**
+ * Réponse toujours identique, que le compte existe ou non, et même si la limite est atteinte.
+ * Jeton, email et journalisation sont exécutés après la réponse : le temps de réponse ne dépend
+ * pas de l'existence du compte.
+ */
 export async function forgotPassword(_prev: ForgotState, formData: FormData): Promise<ForgotState> {
   const email = z.string().min(1).max(320).safeParse(formData.get("email"));
-  if (email.success) await requestPasswordReset(email.data, await getClientMeta());
+  if (email.success) {
+    const { deferred } = await requestPasswordReset(email.data, await getClientMeta());
+    after(deferred);
+  }
   return { message: RESET_CONFIRMATION };
 }
 

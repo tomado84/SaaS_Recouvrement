@@ -18,9 +18,11 @@ import { cleanupTestData, createTestUser } from "./helpers/factories";
 
 // Envoi d'email observable : on garde le texte pour en extraire le lien.
 const sent = vi.hoisted(() => ({ mails: [] as { to: string; subject: string; text: string }[] }));
+const failNextSend = vi.hoisted(() => ({ value: false }));
 vi.mock("@/lib/server/mail", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/server/mail")>()),
   sendMail: async (msg: { to: string; subject: string; text: string }) => {
+    if (failNextSend.value) throw new Error("panne simulée de l'envoi");
     sent.mails.push({ to: msg.to, subject: msg.subject, text: msg.text });
   },
 }));
@@ -49,6 +51,12 @@ function lastResetToken(email: string): string {
   return m[1];
 }
 
+/** Demande complète : chemin de la requête puis travail différé (exécuté par `after()` en production). */
+async function requestReset(email: string, meta: { ip?: string; userAgent?: string }) {
+  const { deferred } = await requestPasswordReset(email, meta);
+  await deferred();
+}
+
 async function events(userId: string, type: string) {
   return db.securityEvent.count({ where: { userId, type } });
 }
@@ -71,7 +79,8 @@ describe.skipIf(!hasDb)("mot de passe oublié et changement de mot de passe", ()
   describe("requestPasswordReset", () => {
     it("email inconnu : aucune ligne créée, aucune erreur, aucun email", async () => {
       const before = await db.passwordResetToken.count();
-      await expect(requestPasswordReset("personne-inconnue@test.invalid", freshMeta())).resolves.toBeUndefined();
+      const { deferred } = await requestPasswordReset("personne-inconnue@test.invalid", freshMeta());
+      await expect(deferred()).resolves.toBeUndefined();
       expect(await db.passwordResetToken.count()).toBe(before);
       expect(sent.mails).toHaveLength(0);
     });
@@ -79,7 +88,7 @@ describe.skipIf(!hasDb)("mot de passe oublié et changement de mot de passe", ()
     it("compte existant : jeton stocké haché, valable 1 h, lien envoyé, événement journalisé", async () => {
       const { user } = await createTestUser();
       const t0 = Date.now();
-      await requestPasswordReset(`  ${user.email.toUpperCase()} `, freshMeta());
+      await requestReset(`  ${user.email.toUpperCase()} `, freshMeta());
       const token = lastResetToken(user.email);
       const rows = await db.passwordResetToken.findMany({ where: { userId: user.id } });
       expect(rows).toHaveLength(1);
@@ -92,10 +101,38 @@ describe.skipIf(!hasDb)("mot de passe oublié et changement de mot de passe", ()
       expect(await events(user.id, "PASSWORD_RESET_REQUESTED")).toBe(1);
     });
 
+    it("compte existant : ni jeton ni email ni événement avant l'exécution du travail différé", async () => {
+      const { user } = await createTestUser();
+      const { deferred } = await requestPasswordReset(user.email, freshMeta());
+      expect(sent.mails).toHaveLength(0);
+      expect(await db.passwordResetToken.count({ where: { userId: user.id } })).toBe(0);
+      expect(await events(user.id, "PASSWORD_RESET_REQUESTED")).toBe(0);
+      await deferred();
+      expect(mailsTo(user.email)).toHaveLength(1);
+      expect(await db.passwordResetToken.count({ where: { userId: user.id } })).toBe(1);
+      expect(await events(user.id, "PASSWORD_RESET_REQUESTED")).toBe(1);
+    });
+
+    it("le travail différé ne lève jamais d'exception (échec d'envoi journalisé, message seul)", async () => {
+      const { user } = await createTestUser();
+      const { deferred } = await requestPasswordReset(user.email, freshMeta());
+      const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+      failNextSend.value = true;
+      try {
+        await expect(deferred()).resolves.toBeUndefined();
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(String(spy.mock.calls[0][0])).toContain("panne simulée");
+        expect(spy.mock.calls[0]).toHaveLength(1);
+      } finally {
+        failNextSend.value = false;
+        spy.mockRestore();
+      }
+    });
+
     it("compte désactivé : aucun email ni jeton", async () => {
       const { user } = await createTestUser();
       await db.user.update({ where: { id: user.id }, data: { disabledAt: new Date() } });
-      await requestPasswordReset(user.email, freshMeta());
+      await requestReset(user.email, freshMeta());
       expect(mailsTo(user.email)).toHaveLength(0);
       expect(await db.passwordResetToken.count({ where: { userId: user.id } })).toBe(0);
     });
@@ -103,10 +140,10 @@ describe.skipIf(!hasDb)("mot de passe oublié et changement de mot de passe", ()
     it("4e demande en 1 h pour le même email : aucun email supplémentaire, RATE_LIMITED journalisé", async () => {
       const { user } = await createTestUser();
       const [limit] = LIMITS.resetEmail;
-      for (let i = 0; i < limit; i++) await requestPasswordReset(user.email, freshMeta());
+      for (let i = 0; i < limit; i++) await requestReset(user.email, freshMeta());
       expect(mailsTo(user.email)).toHaveLength(limit);
       const rateLimitedBefore = await db.securityEvent.count({ where: { type: "RATE_LIMITED" } });
-      await expect(requestPasswordReset(user.email, freshMeta())).resolves.toBeUndefined();
+      await requestReset(user.email, freshMeta());
       expect(mailsTo(user.email)).toHaveLength(limit);
       expect(await db.passwordResetToken.count({ where: { userId: user.id } })).toBe(limit);
       expect(await db.securityEvent.count({ where: { type: "RATE_LIMITED" } })).toBe(rateLimitedBefore + 1);
@@ -116,8 +153,8 @@ describe.skipIf(!hasDb)("mot de passe oublié et changement de mot de passe", ()
       const meta = freshMeta();
       const [limit] = LIMITS.resetIp;
       const users = await Promise.all(Array.from({ length: limit + 1 }, () => createTestUser()));
-      for (let i = 0; i < limit; i++) await requestPasswordReset(users[i].user.email, meta);
-      await requestPasswordReset(users[limit].user.email, meta);
+      for (let i = 0; i < limit; i++) await requestReset(users[i].user.email, meta);
+      await requestReset(users[limit].user.email, meta);
       expect(mailsTo(users[limit].user.email)).toHaveLength(0);
       expect(sent.mails).toHaveLength(limit);
     });
@@ -128,7 +165,7 @@ describe.skipIf(!hasDb)("mot de passe oublié et changement de mot de passe", ()
       const { user, password } = await createTestUser();
       const s1 = await createSessionRecord(user.id, freshMeta());
       await createSessionRecord(user.id, freshMeta());
-      await requestPasswordReset(user.email, freshMeta());
+      await requestReset(user.email, freshMeta());
       const token = lastResetToken(user.email);
 
       expect(await resetPassword(token, NEW_PASSWORD, freshMeta())).toEqual({ ok: true });
@@ -146,7 +183,7 @@ describe.skipIf(!hasDb)("mot de passe oublié et changement de mot de passe", ()
 
     it("réutilisation du jeton : message générique", async () => {
       const { user } = await createTestUser();
-      await requestPasswordReset(user.email, freshMeta());
+      await requestReset(user.email, freshMeta());
       const token = lastResetToken(user.email);
       expect(await resetPassword(token, NEW_PASSWORD, freshMeta())).toEqual({ ok: true });
       expect(await resetPassword(token, OTHER_PASSWORD, freshMeta())).toEqual({ ok: false, error: RESET_INVALID });
@@ -155,7 +192,7 @@ describe.skipIf(!hasDb)("mot de passe oublié et changement de mot de passe", ()
 
     it("jeton de plus d'1 h : message générique (borne exacte comprise)", async () => {
       const { user } = await createTestUser();
-      await requestPasswordReset(user.email, freshMeta());
+      await requestReset(user.email, freshMeta());
       const token = lastResetToken(user.email);
       const row = await db.passwordResetToken.findUniqueOrThrow({ where: { tokenHash: sha256(token) } });
       expect(await resetPassword(token, NEW_PASSWORD, freshMeta(), row.expiresAt)).toEqual({ ok: false, error: RESET_INVALID });
@@ -174,7 +211,7 @@ describe.skipIf(!hasDb)("mot de passe oublié et changement de mot de passe", ()
 
     it("mot de passe refusé par la politique : message de la politique, jeton NON consommé", async () => {
       const { user } = await createTestUser();
-      await requestPasswordReset(user.email, freshMeta());
+      await requestReset(user.email, freshMeta());
       const token = lastResetToken(user.email);
       const short = await resetPassword(token, "court", freshMeta());
       expect(short.ok).toBe(false);
@@ -187,7 +224,7 @@ describe.skipIf(!hasDb)("mot de passe oublié et changement de mot de passe", ()
 
     it("compte désactivé entre la demande et l'utilisation : message générique, mot de passe inchangé", async () => {
       const { user, password } = await createTestUser();
-      await requestPasswordReset(user.email, freshMeta());
+      await requestReset(user.email, freshMeta());
       const token = lastResetToken(user.email);
       await db.user.update({ where: { id: user.id }, data: { disabledAt: new Date() } });
       expect(await resetPassword(token, NEW_PASSWORD, freshMeta())).toEqual({ ok: false, error: RESET_INVALID });
@@ -197,9 +234,9 @@ describe.skipIf(!hasDb)("mot de passe oublié et changement de mot de passe", ()
 
     it("tous les autres jetons de l'utilisateur deviennent inutilisables", async () => {
       const { user } = await createTestUser();
-      await requestPasswordReset(user.email, freshMeta());
+      await requestReset(user.email, freshMeta());
       const first = lastResetToken(user.email);
-      await requestPasswordReset(user.email, freshMeta());
+      await requestReset(user.email, freshMeta());
       const second = lastResetToken(user.email);
       expect(first).not.toBe(second);
       expect(await resetPassword(first, NEW_PASSWORD, freshMeta())).toEqual({ ok: true });
@@ -209,7 +246,7 @@ describe.skipIf(!hasDb)("mot de passe oublié et changement de mot de passe", ()
 
     it("deux réinitialisations simultanées avec le même jeton : une seule réussit", async () => {
       const { user } = await createTestUser();
-      await requestPasswordReset(user.email, freshMeta());
+      await requestReset(user.email, freshMeta());
       const token = lastResetToken(user.email);
       const results = await Promise.all([
         resetPassword(token, NEW_PASSWORD, freshMeta()),
@@ -224,7 +261,7 @@ describe.skipIf(!hasDb)("mot de passe oublié et changement de mot de passe", ()
       const { user } = await createTestUser();
       const [limit] = LIMITS.loginEmail;
       for (let i = 0; i < limit; i++) await checkCredentials(user.email, "mauvais-mot-de-passe", freshMeta());
-      await requestPasswordReset(user.email, freshMeta());
+      await requestReset(user.email, freshMeta());
       expect(await resetPassword(lastResetToken(user.email), NEW_PASSWORD, freshMeta())).toEqual({ ok: true });
       expect(await checkCredentials(user.email, NEW_PASSWORD, freshMeta())).toMatchObject({ ok: true, needsEnrollment: true });
     });

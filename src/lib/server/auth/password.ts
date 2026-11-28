@@ -30,42 +30,68 @@ async function safeSend(to: string, template: { subject: string; text: string; h
   }
 }
 
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Travail différé d'une demande de réinitialisation : ne lève jamais d'exception. */
+export type DeferredResetWork = () => Promise<void>;
+
 /**
- * Ne renvoie rien d'observable : l'appelant affiche toujours `RESET_CONFIRMATION`.
- * Limites `resetIp` puis `resetEmail` réservées AVANT toute recherche du compte.
+ * Ne révèle rien : l'appelant affiche toujours `RESET_CONFIRMATION`. Sur le chemin de la requête,
+ * seulement ce qui coûte autant que le compte existe ou non : les limites `resetIp` puis
+ * `resetEmail` (réservées AVANT toute recherche du compte) et la recherche du compte.
+ * L'insertion du jeton, l'envoi de l'email et la journalisation sont renvoyés dans `deferred`,
+ * à exécuter après la réponse (`after()` dans l'action) ; les tests l'attendent directement.
  */
-export async function requestPasswordReset(email: string, meta: ClientMeta, now: Date = new Date()): Promise<void> {
+export async function requestPasswordReset(
+  email: string,
+  meta: ClientMeta,
+  now: Date = new Date(),
+): Promise<{ deferred: DeferredResetWork }> {
   const normalized = normalizeEmail(email);
+  const rateLimited = (key: "ip" | "email") => ({
+    deferred: guard(() => logSecurityEvent("RATE_LIMITED", { meta, metadata: { action: "password_reset", key } })),
+  });
   if (meta.ip) {
     const [ipLimit, ipWindow] = LIMITS.resetIp;
     const byIp = await hitRateLimit(`reset:ip:${meta.ip}`, ipLimit, ipWindow, now);
-    if (!byIp.allowed) {
-      await logSecurityEvent("RATE_LIMITED", { meta, metadata: { action: "password_reset", key: "ip" } });
-      return;
-    }
+    if (!byIp.allowed) return rateLimited("ip");
   }
   const [emailLimit, emailWindow] = LIMITS.resetEmail;
   const byEmail = await hitRateLimit(`reset:email:${normalized}`, emailLimit, emailWindow, now);
-  if (!byEmail.allowed) {
-    await logSecurityEvent("RATE_LIMITED", { meta, metadata: { action: "password_reset", key: "email" } });
-    return;
-  }
+  if (!byEmail.allowed) return rateLimited("email");
 
-  // Jeton calculé dans tous les cas : même travail que le compte existe ou non.
-  const token = generateToken();
-  const tokenHash = sha256(token);
   const user = await db.user.findUnique({ where: { email: normalized }, select: { id: true, email: true, disabledAt: true } });
-  if (user && !user.disabledAt) {
-    await db.passwordResetToken.create({
-      data: { userId: user.id, tokenHash, createdAt: now, expiresAt: new Date(now.getTime() + RESET_TTL_MS) },
-    });
-    await safeSend(user.email, passwordResetEmail({ link: `${getAppUrl()}/mot-de-passe/nouveau/${token}` }));
-  }
-  await logSecurityEvent("PASSWORD_RESET_REQUESTED", {
-    userId: user?.id,
-    meta,
-    metadata: user ? (user.disabledAt ? { sent: false, reason: "disabled" } : { sent: true }) : { sent: false },
-  });
+  const eligible = !!user && !user.disabledAt;
+
+  return {
+    deferred: guard(async () => {
+      if (user && eligible) {
+        const token = generateToken();
+        await db.passwordResetToken.create({
+          data: { userId: user.id, tokenHash: sha256(token), createdAt: now, expiresAt: new Date(now.getTime() + RESET_TTL_MS) },
+        });
+        await sendMail({ to: user.email, ...passwordResetEmail({ link: `${getAppUrl()}/mot-de-passe/nouveau/${token}` }) });
+      }
+      await logSecurityEvent("PASSWORD_RESET_REQUESTED", {
+        userId: user?.id,
+        meta,
+        metadata: user ? (eligible ? { sent: true } : { sent: false, reason: "disabled" }) : { sent: false },
+      });
+    }),
+  };
+}
+
+/** Enveloppe le travail différé : toute erreur est journalisée (message seul), jamais propagée. */
+function guard(work: () => Promise<void>): DeferredResetWork {
+  return async () => {
+    try {
+      await work();
+    } catch (err) {
+      console.error(`[password] échec du traitement différé de la demande de réinitialisation : ${errorMessage(err)}`);
+    }
+  };
 }
 
 class InvalidReset extends Error {}
