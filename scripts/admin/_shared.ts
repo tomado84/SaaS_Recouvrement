@@ -32,7 +32,11 @@ export function parseArgs(argv: string[]): Args {
   return args;
 }
 
-/** Charge `--env <fichier>` (obligatoirement existant) sinon `.env` s'il existe. Renvoie le fichier chargé. */
+/**
+ * Charge `--env <fichier>` (obligatoirement existant) sinon `.env` s'il existe. Renvoie le fichier chargé.
+ * `override: true` : les valeurs du fichier remplacent celles déjà exportées dans le shell, pour qu'un
+ * `DATABASE_URL` resté dans l'environnement ne fasse pas viser une autre base que celle annoncée.
+ */
 export function loadEnv(argv: string[]): string | null {
   const idx = argv.indexOf("--env");
   if (idx !== -1) {
@@ -40,14 +44,36 @@ export function loadEnv(argv: string[]): string | null {
     if (!file || file.startsWith("--")) throw new AdminError("Indiquez un fichier après --env.");
     const full = path.resolve(file);
     if (!existsSync(full)) throw new AdminError(`Fichier d'environnement introuvable : ${file}`);
-    dotenv.config({ path: full, quiet: true });
+    dotenv.config({ path: full, quiet: true, override: true });
     return file;
   }
   if (existsSync(path.resolve(".env"))) {
-    dotenv.config({ path: path.resolve(".env"), quiet: true });
+    dotenv.config({ path: path.resolve(".env"), quiet: true, override: true });
     return ".env";
   }
   return null;
+}
+
+/** Base visée, sans identifiants : `hôte:port/base` (ou un libellé si DATABASE_URL est absente ou illisible). */
+export function describeDatabase(databaseUrl: string | undefined): string {
+  if (!databaseUrl) return "(DATABASE_URL absente)";
+  try {
+    const url = new URL(databaseUrl);
+    const port = url.port || "5432";
+    const db = decodeURIComponent(url.pathname.slice(1)) || "(base par défaut)";
+    return `${url.hostname}:${port}/${db}`;
+  } catch {
+    return "(DATABASE_URL illisible)";
+  }
+}
+
+/** Lignes à afficher avant toute écriture : fichier chargé, base visée, URL de l'application. */
+export function describeTarget(envFile: string | null, env: NodeJS.ProcessEnv = process.env): string[] {
+  return [
+    `Environnement : ${envFile ?? "variables du système"}`,
+    `Base de données : ${describeDatabase(env.DATABASE_URL)}`,
+    `APP_URL : ${env.APP_URL || "(absente : http://localhost:3000 hors production)"}`,
+  ];
 }
 
 /** Valeur textuelle obligatoire. */

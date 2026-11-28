@@ -8,7 +8,7 @@
  * Sans BREVO_API_KEY, l'email est affiché dans la console ; le lien est toujours affiché.
  */
 import { z } from "zod";
-import { AdminError, loadEnv, parseArgs, requireString, run } from "./_shared";
+import { AdminError, describeTarget, loadEnv, parseArgs, requireString, run } from "./_shared";
 
 const SLUG_RE = /^[a-z0-9-]{3,40}$/;
 
@@ -16,6 +16,8 @@ run(async () => {
   const argv = process.argv.slice(2);
   const envFile = loadEnv(argv);
   const args = parseArgs(argv);
+  // Cible affichée avant toute écriture, pour vérifier qu'on vise le bon environnement.
+  for (const line of describeTarget(envFile)) console.log(line);
 
   // Imports après loadEnv : le client Prisma lit DATABASE_URL au chargement.
   const { db } = await import("../../src/lib/server/db");
@@ -28,7 +30,6 @@ run(async () => {
     if (!SLUG_RE.test(slug)) {
       throw new AdminError("Slug invalide : 3 à 40 caractères parmi a-z, 0-9 et « - ».");
     }
-    console.log(`Environnement : ${envFile ?? "variables du système"}`);
 
     let orgId: string;
     let orgName: string;
