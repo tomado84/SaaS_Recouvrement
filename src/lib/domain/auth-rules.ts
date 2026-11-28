@@ -95,3 +95,19 @@ export function normalizeBackupCode(input: string): string {
   const flat = input.toLowerCase().replace(/[\s-]/g, "");
   return flat.length === BACKUP_HALF * 2 ? `${flat.slice(0, BACKUP_HALF)}-${flat.slice(BACKUP_HALF)}` : flat;
 }
+
+const IP_MAX = 45;
+const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const IPV6_RE = /^[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*$/;
+
+/**
+ * Adresse IP du client à partir de l'en-tête X-Forwarded-For : premier élément, sans espaces, gardé
+ * seulement s'il a la forme d'une IPv4 ou d'une IPv6 (caractères permis, 45 caractères au plus) ;
+ * sinon `undefined` (pas de limite par IP, pas d'IP journalisée). Contrôle de forme uniquement : le
+ * choix du proxy de confiance (quel élément de la chaîne croire) reste à configurer au déploiement.
+ */
+export function normalizeIp(raw: string | null | undefined): string | undefined {
+  const first = raw?.split(",")[0]?.trim();
+  if (!first || first.length > IP_MAX) return undefined;
+  return IPV4_RE.test(first) || IPV6_RE.test(first) ? first : undefined;
+}

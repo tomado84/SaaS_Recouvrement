@@ -5,6 +5,7 @@ import {
   generateBackupCodes,
   normalizeBackupCode,
   normalizeEmail,
+  normalizeIp,
   safeNextPath,
   wouldLeaveNoOwner,
 } from "./auth-rules";
@@ -93,5 +94,23 @@ describe("safeNextPath", () => {
     expect(safeNextPath(["/app"])).toBeNull();
     expect(safeNextPath(`/${"a".repeat(199)}`)).toBe(`/${"a".repeat(199)}`);
     expect(safeNextPath(`/${"a".repeat(200)}`)).toBeNull();
+  });
+});
+
+describe("normalizeIp", () => {
+  it("garde le premier élément de X-Forwarded-For, sans espaces", () => {
+    expect(normalizeIp(" 203.0.113.7 , 10.0.0.1")).toBe("203.0.113.7");
+    expect(normalizeIp("2001:db8::1")).toBe("2001:db8::1");
+    expect(normalizeIp("::ffff:192.0.2.128")).toBe("::ffff:192.0.2.128");
+  });
+
+  it("rejette une valeur absente, vide ou qui n'a pas la forme d'une adresse IP", () => {
+    for (const raw of [null, undefined, "", " , 10.0.0.1", "unknown", "evil.example", "1.2.3.4<script>", "1.2.3", "1.2.3.4.5", "abc"]) {
+      expect(normalizeIp(raw), String(raw)).toBeUndefined();
+    }
+  });
+
+  it("rejette une valeur de plus de 45 caractères", () => {
+    expect(normalizeIp("1:".repeat(23) + "1")).toBeUndefined();
   });
 });
