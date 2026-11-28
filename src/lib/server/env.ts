@@ -4,10 +4,13 @@
  */
 const IS_PRODUCTION = () => process.env.NODE_ENV === "production";
 
+/** 32 octets en base64 standard : exactement 43 caractères puis un « = » final (Buffer.from ignorerait le reste). */
+const KEY_RE = /^[A-Za-z0-9+/]{43}=$/;
+
 export function getEncryptionKey(): Buffer {
   const raw = process.env.ENCRYPTION_KEY;
-  const key = raw ? Buffer.from(raw, "base64") : null;
-  if (!key || key.length !== 32) {
+  const key = raw && KEY_RE.test(raw) ? Buffer.from(raw, "base64") : null;
+  if (!key || key.length !== 32 || key.toString("base64") !== raw) {
     throw new Error("ENCRYPTION_KEY manquante ou invalide (32 octets en base64)");
   }
   return key;
@@ -25,4 +28,14 @@ export function getMailConfig(): { from: string; brevoApiKey?: string } {
   const brevoApiKey = process.env.BREVO_API_KEY || undefined;
   if (IS_PRODUCTION() && !brevoApiKey) throw new Error("BREVO_API_KEY manquante en production");
   return { from, brevoApiKey };
+}
+
+/**
+ * Contrôle au démarrage du serveur (`src/instrumentation.ts`) : une configuration invalide arrête le
+ * démarrage au lieu d'échouer à la première connexion ou au premier email.
+ */
+export function validateServerEnv(): void {
+  getEncryptionKey();
+  getAppUrl();
+  getMailConfig();
 }

@@ -51,4 +51,13 @@ describe("crypto", () => {
       "ENCRYPTION_KEY manquante ou invalide (32 octets en base64)",
     );
   });
+
+  it("getEncryptionKey exige un base64 strict de 32 octets", () => {
+    expect(getEncryptionKey()).toEqual(Buffer.alloc(32, 9));
+    const urlSafe = Buffer.alloc(32, 0xfb).toString("base64url"); // « - » et « _ », sans « = »
+    for (const bad of [`${TEST_KEY}!!`, ` ${TEST_KEY}`, urlSafe, TEST_KEY.slice(0, -1), Buffer.alloc(33, 1).toString("base64")]) {
+      process.env.ENCRYPTION_KEY = bad;
+      expect(() => getEncryptionKey(), bad).toThrow("ENCRYPTION_KEY manquante ou invalide");
+    }
+  });
 });
