@@ -74,6 +74,14 @@ async function warmPool() {
   await Promise.all([db.$executeRaw`SELECT pg_sleep(0.05)`, db.$executeRaw`SELECT pg_sleep(0.05)`]);
 }
 
+// Avertissements Node (ex. pg « client.query() when the client is already executing a query »).
+const warnings: string[] = [];
+process.on("warning", (w) => warnings.push(`${w.name}: ${w.message}`));
+
+async function debtorIdOf(dossierId: string) {
+  return (await db.dossier.findUniqueOrThrow({ where: { id: dossierId } })).debtorId;
+}
+
 describe.skipIf(!hasDb)("saisie de dossier", () => {
   afterAll(async () => {
     await cleanupTestData();
@@ -347,5 +355,87 @@ describe.skipIf(!hasDb)("saisie de dossier", () => {
     expect(claim.originDate.toISOString()).toBe("2025-01-01T00:00:00.000Z");
     expect(claim.entrustedAt.toISOString()).toBe("2026-02-15T00:00:00.000Z");
     expect(claim.invoiceKey).toBe(inv.invoiceRef.toUpperCase());
+  });
+  it("verrouille type et SIREN quand un dossier ouvert du débiteur est en relance", async () => {
+    const { actor, mandant } = await setup();
+    const debtor = company({ siren: "552100554" });
+    const first = await okResult(actor, entry(mandant.id, debtor, [invoice()]));
+    const dossierId = first.dossiers[0].dossierId;
+    const debtorId = await debtorIdOf(dossierId);
+    await setStatus(dossierId, "AMICABLE");
+
+    const sirenChange = entry(mandant.id, { ...debtor, existingDebtorId: debtorId, siren: "732829320" }, [invoice()]);
+    const p1 = await previewDossierEntry(actor.organizationId, sirenChange, NOW);
+    expect(p1.debtorErrors).toEqual([`Le SIREN du débiteur ne peut plus être modifié : le dossier ${first.dossiers[0].reference} est en relance.`]);
+    expect((await commitDossierEntry(actor, sirenChange, p1.fingerprint, NOW)).status).toBe("INVALID");
+
+    const typeChange = entry(mandant.id, { ...debtor, existingDebtorId: debtorId, type: "CONSUMER" }, [invoice()]);
+    const p2 = await previewDossierEntry(actor.organizationId, typeChange, NOW);
+    expect(p2.debtorErrors).toContain(`Le type du débiteur ne peut plus être modifié : le dossier ${first.dossiers[0].reference} est en relance.`);
+    expect((await commitDossierEntry(actor, typeChange, p2.fingerprint, NOW)).status).toBe("INVALID");
+
+    const stored = await db.debtor.findUniqueOrThrow({ where: { id: debtorId } });
+    expect({ type: stored.type, siren: stored.siren }).toEqual({ type: "COMPANY", siren: "552100554" });
+    expect(await db.claim.count({ where: { dossierId } })).toBe(1);
+  });
+
+  it("autorise le changement de SIREN tant que les dossiers ouverts sont avant AMICABLE", async () => {
+    const { actor, mandant } = await setup();
+    const debtor = company({ siren: "552100554" });
+    const first = await okResult(actor, entry(mandant.id, debtor, [invoice()]));
+    const debtorId = await debtorIdOf(first.dossiers[0].dossierId);
+
+    const input = entry(mandant.id, { ...debtor, existingDebtorId: debtorId, siren: "732829320" }, [invoice()]);
+    expect((await previewDossierEntry(actor.organizationId, input, NOW)).debtorErrors).toEqual([]);
+    await okResult(actor, input);
+    expect((await db.debtor.findUniqueOrThrow({ where: { id: debtorId } })).siren).toBe("732829320");
+  });
+
+  it("signale un code client ou un SIREN déjà porté par un autre débiteur du mandant", async () => {
+    const { actor, mandant } = await setup();
+    const known = company({ name: "Garage Durand", siren: "552100554" });
+    const first = await okResult(actor, entry(mandant.id, known, [invoice()]));
+    const knownId = await debtorIdOf(first.dossiers[0].dossierId);
+
+    // Proposition par code client refusée : nouveau débiteur impossible, avec message.
+    const sameRef = entry(mandant.id, company({ name: "Autre", clientRef: known.clientRef }), [invoice()]);
+    const p1 = await previewDossierEntry(actor.organizationId, sameRef, NOW);
+    expect(p1.debtorProposals.map((p) => p.rule)).toEqual(["CLIENT_REF"]);
+    expect(p1.debtorErrors).toEqual(["Ce code client appartient déjà au débiteur Garage Durand : confirmez-le ou corrigez le code."]);
+    expect((await commitDossierEntry(actor, sameRef, p1.fingerprint, NOW)).status).toBe("INVALID");
+
+    // SIREN déjà porté, code client différent.
+    const sameSiren = entry(mandant.id, company({ name: "Autre", siren: "552100554" }), [invoice()]);
+    const p2 = await previewDossierEntry(actor.organizationId, sameSiren, NOW);
+    expect(p2.debtorErrors).toEqual(["Ce SIREN appartient déjà au débiteur Garage Durand : confirmez-le ou corrigez le SIREN."]);
+    expect((await commitDossierEntry(actor, sameSiren, p2.fingerprint, NOW)).status).toBe("INVALID");
+
+    // Débiteur confirmé auquel on donne le code client d'un autre.
+    const other = await okResult(actor, entry(mandant.id, company({ name: "Café Leroy" }), [invoice()]));
+    const otherId = await debtorIdOf(other.dossiers[0].dossierId);
+    const steal = entry(mandant.id, company({ name: "Café Leroy", existingDebtorId: otherId, clientRef: known.clientRef }), [invoice()]);
+    const p3 = await previewDossierEntry(actor.organizationId, steal, NOW);
+    expect(p3.debtorErrors).toEqual(["Ce code client appartient déjà au débiteur Garage Durand : confirmez-le ou corrigez le code."]);
+    expect((await commitDossierEntry(actor, steal, p3.fingerprint, NOW)).status).toBe("INVALID");
+
+    // Le débiteur confirmé lui-même ne se signale pas.
+    const self = entry(mandant.id, { ...known, existingDebtorId: knownId }, [invoice()]);
+    expect((await previewDossierEntry(actor.organizationId, self, NOW)).debtorErrors).toEqual([]);
+    expect(await db.debtor.count({ where: { mandantId: mandant.id } })).toBe(2);
+  });
+
+  it("propose par code client un débiteur enregistré avec un autre type", async () => {
+    const { actor, mandant } = await setup();
+    const known = company();
+    const first = await okResult(actor, entry(mandant.id, known, [invoice()]));
+    const knownId = await debtorIdOf(first.dossiers[0].dossierId);
+
+    const asConsumer = entry(mandant.id, { ...known, type: "CONSUMER", name: "Jean Martin" }, [invoice()]);
+    const p = await previewDossierEntry(actor.organizationId, asConsumer, NOW);
+    expect(p.debtorProposals.map((x) => ({ debtorId: x.debtorId, rule: x.rule }))).toEqual([{ debtorId: knownId, rule: "CLIENT_REF" }]);
+  });
+
+  it("n'émet aucun avertissement Node (requêtes séquentielles sur la transaction)", () => {
+    expect(warnings.filter((w) => w.includes("client.query()"))).toEqual([]);
   });
 });

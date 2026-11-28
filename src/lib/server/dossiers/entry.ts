@@ -19,6 +19,7 @@ import {
   type EntryPlan,
   type InvoiceDecisionInput,
 } from "@/lib/domain/dossier-grouping";
+import { editPolicy } from "@/lib/domain/completeness";
 import { isClosed, type DossierStatus } from "@/lib/domain/dossier-status";
 import {
   addressKey,
@@ -50,6 +51,7 @@ export type DebtorProposal = {
 };
 export type EntryPreview = {
   debtorProposals: DebtorProposal[];
+  debtorErrors: string[];                      // bloquant : code client / SIREN pris, type / SIREN verrouillés
   invoiceErrors: { index: number; messages: string[] }[];
   plan: EntryPlan;
   references: Record<string, string>;
@@ -131,8 +133,10 @@ function stableStringify(value: unknown): string {
  * Empreinte de ce que le gestionnaire confirme : débiteur retenu, plan, et aussi les débiteurs
  * proposés (sans quoi un débiteur créé entre l'aperçu et l'enregistrement passerait inaperçu).
  */
-function fingerprintOf(debtorId: string | null, proposals: DebtorProposal[], plan: EntryPlan): string {
-  const json = stableStringify({ debtorId, proposals: proposals.map((p) => ({ debtorId: p.debtorId, rule: p.rule })), plan });
+function fingerprintOf(debtorId: string | null, proposals: DebtorProposal[], debtorErrors: string[], plan: EntryPlan): string {
+  const json = stableStringify({
+    debtorId, proposals: proposals.map((p) => ({ debtorId: p.debtorId, rule: p.rule })), debtorErrors, plan,
+  });
   return createHash("sha256").update(json).digest("hex");
 }
 
@@ -153,21 +157,29 @@ async function computePreview(client: Tx, organizationId: string, input: Dossier
   let existing: PreviewContext["existing"] = null;
   const debtorProposals: DebtorProposal[] = [];
 
+  // Les relations sont chargées par requêtes séquentielles (pas d'`include`) : sur un client de
+  // transaction, Prisma lancerait sinon des requêtes en parallèle sur la même connexion.
   if (input.debtor.existingDebtorId !== undefined) {
     existing = await client.debtor.findFirst({ where: { id: input.debtor.existingDebtorId, organizationId, mandantId } });
     if (!existing) throw new ForbiddenError("Débiteur introuvable chez ce mandant.");
   } else {
+    // Règle 1 (code client) : tous types confondus, comme l'unicité en base. Sinon, même type seulement.
+    const probe = keysOf(fields);
     const candidates = await client.debtor.findMany({
-      where: { organizationId, mandantId, type: fields.type },
-      include: { dossiers: { where: { organizationId, mandantId }, select: DOSSIER_SELECT, orderBy: DOSSIER_ORDER } },
+      where: { organizationId, mandantId, ...(probe.clientRefKey === null && { type: fields.type }) },
       orderBy: { id: "asc" },
     });
     const byId = new Map(candidates.map((c) => [c.id, c]));
-    for (const m of matchDebtor(keysOf(fields), candidates.map((c) => ({ id: c.id, ...keysOf(c) })))) {
-      const c = byId.get(m.debtorId)!;
+    const matches = matchDebtor(probe, candidates.map((c) => ({ id: c.id, ...keysOf(c) })));
+    const matchedDossiers = matches.length === 0 ? [] : await client.dossier.findMany({
+      where: { organizationId, mandantId, debtorId: { in: matches.map((m) => m.debtorId) } },
+      select: { ...DOSSIER_SELECT, debtorId: true },
+      orderBy: DOSSIER_ORDER,
+    });
+    for (const m of matches) {
       debtorProposals.push({
-        debtorId: c.id, rule: m.rule, name: c.name,
-        dossiers: c.dossiers.map((d) => ({ id: d.id, reference: d.reference, status: d.status })),
+        debtorId: m.debtorId, rule: m.rule, name: byId.get(m.debtorId)!.name,
+        dossiers: matchedDossiers.filter((d) => d.debtorId === m.debtorId).map((d) => ({ id: d.id, reference: d.reference, status: d.status })),
       });
     }
   }
@@ -176,15 +188,22 @@ async function computePreview(client: Tx, organizationId: string, input: Dossier
     ? await client.dossier.findMany({ where: { organizationId, mandantId, debtorId: existing.id }, select: DOSSIER_SELECT, orderBy: DOSSIER_ORDER })
     : [];
 
+  const debtorErrors = await checkDebtor(client, organizationId, mandantId, fields, existing, dossiers);
+
   // Erreurs de saisie, puis factures déjà confiées à ce mandant (quel que soit le statut du dossier).
   const errors = new Map<number, string[]>();
   for (const e of validateEntryInvoices(input, now)) errors.set(e.index, [...e.messages]);
   const keys = input.invoices.map((inv) => normalizeRefKey(inv.invoiceRef));
   const known = await client.claim.findMany({
     where: { organizationId, mandantId, invoiceKey: { in: keys.filter((k): k is string => k !== null) } },
-    select: { invoiceKey: true, dossier: { select: { reference: true } } },
+    select: { invoiceKey: true, dossierId: true },
   });
-  const knownRef = new Map(known.map((c) => [c.invoiceKey, c.dossier.reference]));
+  const knownDossiers = known.length === 0 ? [] : await client.dossier.findMany({
+    where: { organizationId, id: { in: known.map((c) => c.dossierId) } },
+    select: { id: true, reference: true },
+  });
+  const refOf = new Map(knownDossiers.map((d) => [d.id, d.reference]));
+  const knownRef = new Map(known.map((c) => [c.invoiceKey, refOf.get(c.dossierId)!]));
   keys.forEach((key, index) => {
     const ref = key === null ? undefined : knownRef.get(key);
     if (ref !== undefined) errors.set(index, [...(errors.get(index) ?? []), `Facture déjà confiée (dossier ${ref})`]);
@@ -212,8 +231,46 @@ async function computePreview(client: Tx, organizationId: string, input: Dossier
   for (const d of dossiers) references[d.id] = d.reference;
   for (const p of debtorProposals) for (const d of p.dossiers) references[d.id] = d.reference;
 
-  const fingerprint = fingerprintOf(existing?.id ?? null, debtorProposals, plan);
-  return { preview: { debtorProposals, invoiceErrors, plan, references, fingerprint }, existing, dossiers };
+  const fingerprint = fingerprintOf(existing?.id ?? null, debtorProposals, debtorErrors, plan);
+  return { preview: { debtorProposals, debtorErrors, invoiceErrors, plan, references, fingerprint }, existing, dossiers };
+}
+
+/**
+ * Erreurs bloquantes sur le débiteur : code client ou SIREN déjà porté par un autre débiteur du
+ * mandant (unicité en base), type ou SIREN modifiés alors qu'un dossier ouvert est en relance (§9).
+ */
+async function checkDebtor(
+  client: Tx,
+  organizationId: string,
+  mandantId: string,
+  fields: DebtorFields,
+  existing: PreviewContext["existing"],
+  dossiers: DossierRow[],
+): Promise<string[]> {
+  const errors: string[] = [];
+  const unique = [
+    ...(fields.clientRefKey !== null ? [{ clientRefKey: fields.clientRefKey }] : []),
+    ...(fields.siren !== null ? [{ siren: fields.siren }] : []),
+  ];
+  if (unique.length > 0) {
+    const others = await client.debtor.findMany({
+      where: { organizationId, mandantId, OR: unique, ...(existing && { id: { not: existing.id } }) },
+      select: { name: true, clientRefKey: true, siren: true },
+      orderBy: { id: "asc" },
+    });
+    const byRef = others.find((o) => fields.clientRefKey !== null && o.clientRefKey === fields.clientRefKey);
+    if (byRef) errors.push(`Ce code client appartient déjà au débiteur ${byRef.name} : confirmez-le ou corrigez le code.`);
+    const bySiren = others.find((o) => fields.siren !== null && o.siren === fields.siren);
+    if (bySiren) errors.push(`Ce SIREN appartient déjà au débiteur ${bySiren.name} : confirmez-le ou corrigez le SIREN.`);
+  }
+  if (existing) {
+    const engaged = dossiers.find((d) => editPolicy(d.status) === "LIMITED");
+    if (engaged && existing.type !== fields.type)
+      errors.push(`Le type du débiteur ne peut plus être modifié : le dossier ${engaged.reference} est en relance.`);
+    if (engaged && existing.siren !== fields.siren)
+      errors.push(`Le SIREN du débiteur ne peut plus être modifié : le dossier ${engaged.reference} est en relance.`);
+  }
+  return errors;
 }
 
 export async function previewDossierEntry(organizationId: string, input: DossierEntryInput, now: Date = new Date()): Promise<EntryPreview> {
@@ -246,7 +303,7 @@ export async function commitDossierEntry(
         const { preview, existing, dossiers } = await computePreview(tx, organizationId, input, now);
         if (preview.fingerprint !== expectedFingerprint) return { status: "CHANGED", preview };
         const { plan } = preview;
-        if (preview.invoiceErrors.length > 0 || plan.pending.length > 0 || plan.rejected.length > 0) return { status: "INVALID", preview };
+        if (preview.debtorErrors.length > 0 || preview.invoiceErrors.length > 0 || plan.pending.length > 0 || plan.rejected.length > 0) return { status: "INVALID", preview };
 
         const userEvent = (dossierId: string, type: string, payload: Prisma.InputJsonValue) =>
           tx.dossierEvent.create({ data: { organizationId, dossierId, type, actorType: "USER", actorId: userId, payload } });
@@ -295,21 +352,22 @@ export async function commitDossierEntry(
           for (const key of target.invoiceKeys) {
             const inv = invoiceByKey.get(key)!;
             const invoiceRef = inv.invoiceRef.trim();
-            await tx.claim.create({
+            const claim = await tx.claim.create({
               data: {
                 organizationId, dossierId, mandantId: input.mandantId, invoiceRef, invoiceKey: key,
                 label: inv.label.trim(),
                 originDate: parseDateOnly(inv.originDate)!,
                 entrustedAt: parseDateOnly(inv.entrustedAt)!,
                 hasEnforceableTitle: inv.hasEnforceableTitle,
-                lines: {
-                  create: inv.lines.map((l) => {
-                    const amount = parseAmountCents(l.amount);
-                    if (!amount.ok) throw new Error("Montant non validé"); // exclu par validateEntryInvoices
-                    return { component: l.component, amount: amount.cents };
-                  }),
-                },
               },
+              select: { id: true },
+            });
+            await tx.claimLine.createMany({
+              data: inv.lines.map((l) => {
+                const amount = parseAmountCents(l.amount);
+                if (!amount.ok) throw new Error("Montant non validé"); // exclu par validateEntryInvoices
+                return { claimId: claim.id, component: l.component, amount: amount.cents };
+              }),
             });
             await userEvent(dossierId, "CLAIM_ADDED", { invoiceRef, reason: target.kind === "NEW" ? "NEW" : "ATTACHED" });
             invoiceRefs.push(invoiceRef);

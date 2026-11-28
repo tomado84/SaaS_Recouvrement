@@ -14,24 +14,31 @@ const address = (a: { addressLine1: string | null; addressLine2: string | null; 
 });
 
 async function loadInput(client: Tx, organizationId: string, dossierId: string): Promise<{ status: DossierStatus; input: CompletenessInput }> {
-  const d = await client.dossier.findFirst({
-    where: { id: dossierId, organizationId },
-    include: { mandant: true, debtor: true, convention: true, claims: { include: { lines: true } } },
-  });
+  // Requêtes séquentielles (pas d'`include`) : sur un client de transaction, Prisma chargerait sinon
+  // les relations en parallèle sur la même connexion.
+  const d = await client.dossier.findFirst({ where: { id: dossierId, organizationId } });
   if (!d) throw new ForbiddenError("Dossier introuvable dans cette agence.");
+  const mandant = await client.mandant.findFirstOrThrow({ where: { id: d.mandantId, organizationId } });
+  const debtor = await client.debtor.findFirstOrThrow({ where: { id: d.debtorId, organizationId } });
+  const convention = await client.convention.findFirstOrThrow({ where: { id: d.conventionId, organizationId } });
+  const claims = await client.claim.findMany({ where: { dossierId, organizationId }, orderBy: { id: "asc" } });
+  const lines = claims.length === 0 ? [] : await client.claimLine.findMany({
+    where: { claimId: { in: claims.map((c) => c.id) } },
+    select: { claimId: true, component: true, amount: true },
+  });
   return {
     status: d.status,
     input: {
-      mandant: { address: address(d.mandant) },
-      debtor: { type: d.debtor.type, name: d.debtor.name, emails: d.debtor.emails, address: address(d.debtor) },
+      mandant: { address: address(mandant) },
+      debtor: { type: debtor.type, name: debtor.name, emails: debtor.emails, address: address(debtor) },
       convention: {
-        id: d.convention.id, validFrom: d.convention.validFrom, validTo: d.convention.validTo,
-        debtorScope: d.convention.debtorScope, oneDossierPerClaim: d.convention.oneDossierPerClaim,
+        id: convention.id, validFrom: convention.validFrom, validTo: convention.validTo,
+        debtorScope: convention.debtorScope, oneDossierPerClaim: convention.oneDossierPerClaim,
       },
-      claims: d.claims.map((c) => ({
+      claims: claims.map((c) => ({
         invoiceRef: c.invoiceRef, originDate: c.originDate, entrustedAt: c.entrustedAt,
         hasEnforceableTitle: c.hasEnforceableTitle, lastInterruptionAt: c.lastInterruptionAt,
-        lines: c.lines.map((l) => ({ component: l.component, amount: l.amount })),
+        lines: lines.filter((l) => l.claimId === c.id).map((l) => ({ component: l.component, amount: l.amount })),
       })),
     },
   };
