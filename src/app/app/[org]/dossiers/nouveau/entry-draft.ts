@@ -1,0 +1,270 @@
+// Brouillon de saisie d'un dossier, partagé par les modes assistant et formulaire. Pur (pas de
+// « use client », ni db ni server-only) : importable par la page serveur (cookie) et testable.
+import { z } from "zod";
+import { checkComponent, FIXED_INDEMNITY_CENTS } from "@/lib/domain/claims";
+import { DossierEntrySchema, type DossierEntryInput } from "@/lib/domain/dossier-entry-schema";
+import { normalizeRefKey, normalizeSiren, parseAmountCents, parseDateOnly } from "@/lib/domain/normalize";
+import type { ClaimComponent, DebtorType } from "@/lib/domain/types";
+
+export type EntryMode = "assistant" | "formulaire";
+export const ENTRY_MODE_COOKIE = "mandato-saisie-mode";
+export const parseEntryMode = (value: string | undefined): EntryMode => (value === "formulaire" ? "formulaire" : "assistant");
+
+/** Mandant proposé à la saisie, avec ses conventions (dates déjà au format jj/mm/aaaa). */
+export type ConventionOption = {
+  id: string; reference: string; validFrom: string; validTo: string | null;
+  debtorScope: "B2B" | "B2C" | "MIXED"; oneDossierPerClaim: boolean;
+};
+export type MandantOption = { id: string; name: string; conventions: ConventionOption[] };
+
+export const SCOPE_LABELS: Record<ConventionOption["debtorScope"], string> = {
+  B2B: "professionnels", B2C: "consommateurs", MIXED: "professionnels et consommateurs",
+};
+export const conventionLabel = (c: ConventionOption) =>
+  `${c.reference} (${c.validTo === null ? `depuis le ${c.validFrom}` : `du ${c.validFrom} au ${c.validTo}`})`;
+
+// Champs en chaînes, tels que saisis. Emails et téléphones : plusieurs valeurs séparées par des virgules.
+export type DebtorDraft = {
+  existingDebtorId?: string;
+  type: DebtorType;
+  name: string; siren: string; clientRef: string;
+  emails: string; phones: string;
+  addressLine1: string; addressLine2: string; postalCode: string; city: string; country: string;
+};
+export type LineDraft = { key: string; component: ClaimComponent; amount: string };
+export type InvoiceDraft = {
+  key: string;
+  invoiceRef: string; label: string;
+  originDate: string; entrustedAt: string; // AAAA-MM-JJ (champ date)
+  hasEnforceableTitle: boolean;
+  fixedIndemnity: boolean;                 // case « Indemnité forfaitaire 40 € » (entreprise)
+  lines: LineDraft[];
+  chosenConventionId?: string;
+  chosenDossierId?: string;
+};
+export type EntryDraft = { mandantId: string; debtor: DebtorDraft; invoices: InvoiceDraft[] };
+
+/** Composantes proposées dans les lignes (l'indemnité 40 € passe par sa case). */
+export const LINE_COMPONENTS: ClaimComponent[] = ["PRINCIPAL", "INTEREST", "PENALTY", "RECOVERY_FEE", "OTHER"];
+export const COMPONENT_LABELS: Record<ClaimComponent, string> = {
+  PRINCIPAL: "Principal", INTEREST: "Intérêts", PENALTY: "Pénalités de retard",
+  FIXED_INDEMNITY: "Indemnité forfaitaire 40 €", RECOVERY_FEE: "Frais (titre exécutoire)", OTHER: "Autre",
+};
+
+/** Composantes autorisées pour ce débiteur et ce titre (les interdites ne sont pas proposées). */
+export function allowedLineComponents(debtorType: DebtorType, hasEnforceableTitle: boolean): ClaimComponent[] {
+  return LINE_COMPONENTS.filter((c) => checkComponent(c, { debtorType, hasEnforceableTitle }).ok);
+}
+
+let seq = 0;
+const newKey = (prefix: string) => `${prefix}${++seq}`;
+
+const emptyLine = (component: ClaimComponent = "PRINCIPAL"): LineDraft => ({ key: newKey("l"), component, amount: "" });
+const emptyInvoice = (today: string): InvoiceDraft => ({
+  key: newKey("f"), invoiceRef: "", label: "", originDate: "", entrustedAt: today,
+  hasEnforceableTitle: false, fixedIndemnity: false, lines: [emptyLine()],
+});
+
+export function emptyDraft(today: string): EntryDraft {
+  return {
+    mandantId: "",
+    debtor: {
+      type: "COMPANY", name: "", siren: "", clientRef: "", emails: "", phones: "",
+      addressLine1: "", addressLine2: "", postalCode: "", city: "", country: "FR",
+    },
+    invoices: [emptyInvoice(today)],
+  };
+}
+
+// ───────────── Modifications ─────────────
+
+type DebtorPatch = Partial<Omit<DebtorDraft, "existingDebtorId">>;
+type InvoicePatch = Partial<Omit<InvoiceDraft, "key" | "lines">>;
+export type EntryAction =
+  | { type: "setMandant"; mandantId: string }
+  | { type: "setDebtor"; patch: DebtorPatch }
+  | { type: "useExistingDebtor"; debtorId: string; fields: DebtorPatch }
+  | { type: "clearExistingDebtor" }
+  | { type: "setInvoice"; index: number; patch: InvoicePatch }
+  | { type: "addInvoice"; today: string }
+  | { type: "removeInvoice"; index: number }
+  | { type: "setLine"; index: number; line: number; patch: Partial<Omit<LineDraft, "key">> }
+  | { type: "addLine"; index: number }
+  | { type: "removeLine"; index: number; line: number };
+
+const clearChoices = (inv: InvoiceDraft): InvoiceDraft => ({ ...inv, chosenConventionId: undefined, chosenDossierId: undefined });
+const mapAt = <T,>(xs: T[], i: number, f: (x: T) => T) => xs.map((x, j) => (j === i ? f(x) : x));
+
+export function entryReducer(draft: EntryDraft, action: EntryAction): EntryDraft {
+  switch (action.type) {
+    case "setMandant":
+      // Le débiteur retenu et les choix appartiennent au mandant précédent.
+      return {
+        ...draft, mandantId: action.mandantId,
+        debtor: { ...draft.debtor, existingDebtorId: undefined },
+        invoices: draft.invoices.map(clearChoices),
+      };
+    case "setDebtor": {
+      const typeChanged = action.patch.type !== undefined && action.patch.type !== draft.debtor.type;
+      return {
+        ...draft,
+        debtor: { ...draft.debtor, ...action.patch },
+        invoices: typeChanged ? draft.invoices.map(clearChoices) : draft.invoices,
+      };
+    }
+    case "useExistingDebtor":
+      return { ...draft, debtor: { ...draft.debtor, ...action.fields, existingDebtorId: action.debtorId }, invoices: draft.invoices.map(clearChoices) };
+    case "clearExistingDebtor":
+      return { ...draft, debtor: { ...draft.debtor, existingDebtorId: undefined }, invoices: draft.invoices.map(clearChoices) };
+    case "setInvoice":
+      return {
+        ...draft,
+        invoices: mapAt(draft.invoices, action.index, (inv) => {
+          const next = { ...inv, ...action.patch };
+          // Une autre date de prise en charge peut changer les conventions et dossiers possibles.
+          return action.patch.entrustedAt !== undefined && action.patch.entrustedAt !== inv.entrustedAt
+            ? clearChoices(next) : next;
+        }),
+      };
+    case "addInvoice":
+      return { ...draft, invoices: [...draft.invoices, emptyInvoice(action.today)] };
+    case "removeInvoice":
+      return draft.invoices.length <= 1 ? draft : { ...draft, invoices: draft.invoices.filter((_, j) => j !== action.index) };
+    case "setLine":
+      return {
+        ...draft,
+        invoices: mapAt(draft.invoices, action.index, (inv) => ({
+          ...inv, lines: mapAt(inv.lines, action.line, (l) => ({ ...l, ...action.patch })),
+        })),
+      };
+    case "addLine":
+      return {
+        ...draft,
+        invoices: mapAt(draft.invoices, action.index, (inv) => {
+          const allowed = allowedLineComponents(draft.debtor.type, inv.hasEnforceableTitle);
+          const used = new Set(inv.lines.map((l) => l.component));
+          return { ...inv, lines: [...inv.lines, emptyLine(allowed.find((c) => !used.has(c)) ?? "OTHER")] };
+        }),
+      };
+    case "removeLine":
+      return {
+        ...draft,
+        invoices: mapAt(draft.invoices, action.index, (inv) =>
+          inv.lines.length <= 1 ? inv : { ...inv, lines: inv.lines.filter((_, j) => j !== action.line) }),
+      };
+  }
+}
+
+// ───────────── Conversion en saisie ─────────────
+
+const splitList = (s: string) => s.split(/[,;\n]+/).map((x) => x.trim()).filter((x) => x !== "");
+const orNull = (s: string) => (s.trim() === "" ? null : s.trim());
+const centsToInput = (cents: number) => `${Math.floor(cents / 100)},${String(cents % 100).padStart(2, "0")}`;
+const EmailSchema = z.email();
+
+function debtorErrors(draft: EntryDraft, errors: Record<string, string>) {
+  const d = draft.debtor;
+  if (draft.mandantId === "") errors["mandantId"] = "Choisissez le mandant.";
+  if (d.name.trim() === "") errors["debtor.name"] = "Le nom ou la raison sociale est obligatoire.";
+  else if (d.name.trim().length > 200) errors["debtor.name"] = "200 caractères au maximum.";
+  if (d.type === "COMPANY" && d.siren.trim() !== "" && !/^\d{9}$/.test(normalizeSiren(d.siren)))
+    errors["debtor.siren"] = "Le SIREN comporte 9 chiffres.";
+  const badEmail = splitList(d.emails).find((e) => !EmailSchema.safeParse(e).success);
+  if (badEmail !== undefined) errors["debtor.emails"] = `Email invalide : ${badEmail}`;
+}
+
+function buildDebtor(d: DebtorDraft): DossierEntryInput["debtor"] {
+  return {
+    ...(d.existingDebtorId !== undefined && { existingDebtorId: d.existingDebtorId }),
+    type: d.type,
+    name: d.name.trim(),
+    ...(d.type === "COMPANY" && { siren: normalizeSiren(d.siren) }),
+    clientRef: d.clientRef.trim(),
+    emails: splitList(d.emails),
+    phones: splitList(d.phones),
+    address: {
+      addressLine1: orNull(d.addressLine1), addressLine2: orNull(d.addressLine2),
+      postalCode: orNull(d.postalCode), city: orNull(d.city), country: d.country.trim() || "FR",
+    },
+  };
+}
+
+function buildInvoices(draft: EntryDraft): DossierEntryInput["invoices"] {
+  return draft.invoices.map((inv) => ({
+    invoiceRef: inv.invoiceRef,
+    label: inv.label,
+    originDate: inv.originDate,
+    entrustedAt: inv.entrustedAt,
+    hasEnforceableTitle: inv.hasEnforceableTitle,
+    lines: [
+      ...inv.lines.map((l) => ({ component: l.component, amount: l.amount.trim() })),
+      ...(draft.debtor.type === "COMPANY" && inv.fixedIndemnity
+        ? [{ component: "FIXED_INDEMNITY" as const, amount: centsToInput(FIXED_INDEMNITY_CENTS) }] : []),
+    ],
+    ...(inv.chosenConventionId !== undefined && { chosenConventionId: inv.chosenConventionId }),
+    ...(inv.chosenDossierId !== undefined && { chosenDossierId: inv.chosenDossierId }),
+  }));
+}
+
+/**
+ * Brouillon → saisie envoyée au serveur. Les erreurs sont indexées par chemin de champ
+ * (`debtor.name`, `invoices.0.lines.1.amount`…) pour s'afficher sous chaque champ. Le serveur
+ * revalide tout (schéma, dates futures, doublons, conventions).
+ */
+export function draftToInput(draft: EntryDraft): { ok: true; input: DossierEntryInput } | { ok: false; fieldErrors: Record<string, string> } {
+  const errors: Record<string, string> = {};
+  debtorErrors(draft, errors);
+  draft.invoices.forEach((inv, i) => {
+    const p = `invoices.${i}`;
+    if (normalizeRefKey(inv.invoiceRef) === null) errors[`${p}.invoiceRef`] = "Le numéro de facture est obligatoire.";
+    if (parseDateOnly(inv.originDate) === null) errors[`${p}.originDate`] = "Date d'exigibilité obligatoire.";
+    if (parseDateOnly(inv.entrustedAt) === null) errors[`${p}.entrustedAt`] = "Date de prise en charge obligatoire.";
+    inv.lines.forEach((l, j) => {
+      const amount = parseAmountCents(l.amount);
+      if (!amount.ok) errors[`${p}.lines.${j}.amount`] = amount.reason;
+      const allowed = checkComponent(l.component, { debtorType: draft.debtor.type, hasEnforceableTitle: inv.hasEnforceableTitle });
+      if (!allowed.ok) errors[`${p}.lines.${j}.component`] = allowed.reason;
+    });
+  });
+  if (Object.keys(errors).length > 0) return { ok: false, fieldErrors: errors };
+
+  const input = { mandantId: draft.mandantId, debtor: buildDebtor(draft.debtor), invoices: buildInvoices(draft) };
+  const parsed = DossierEntrySchema.safeParse(input);
+  if (!parsed.success) {
+    // Filet : ne devrait pas arriver après les contrôles ci-dessus.
+    for (const issue of parsed.error.issues) errors[issue.path.join(".")] ??= "Valeur invalide.";
+    return { ok: false, fieldErrors: errors };
+  }
+  return { ok: true, input: parsed.data };
+}
+
+/**
+ * Saisie servant à chercher le débiteur à la sortie d'un champ, avant que tout soit rempli : la
+ * saisie complète si elle est valide, sinon le débiteur seul avec une facture fictive (dont le
+ * plan est ignoré). `null` tant qu'il n'y a ni mandant ni critère de recherche (code client,
+ * SIREN, ou nom + contact pour un particulier).
+ */
+export function draftToProbe(draft: EntryDraft, today: string): DossierEntryInput | null {
+  const full = draftToInput(draft);
+  if (full.ok) return full.input;
+  const d = draft.debtor;
+  if (draft.mandantId === "") return null;
+  const siren = normalizeSiren(d.siren);
+  const hasCriterion =
+    d.clientRef.trim() !== "" ||
+    (d.type === "COMPANY" && /^\d{9}$/.test(siren)) ||
+    (d.type === "CONSUMER" && d.name.trim() !== "" && (splitList(d.emails).length > 0 || splitList(d.phones).length > 0 || d.addressLine1.trim() !== ""));
+  if (!hasCriterion) return null;
+
+  const debtor = buildDebtor(d);
+  if (d.type === "COMPANY" && !/^\d{9}$/.test(siren)) debtor.siren = "";
+  debtor.emails = debtor.emails.filter((e) => EmailSchema.safeParse(e).success);
+  if (debtor.name === "") debtor.name = "-"; // le code client suffit à la recherche
+  const probe = {
+    mandantId: draft.mandantId,
+    debtor,
+    invoices: [{ invoiceRef: "", label: "", originDate: today, entrustedAt: today, hasEnforceableTitle: false, lines: [{ component: "PRINCIPAL" as const, amount: "0" }] }],
+  };
+  const parsed = DossierEntrySchema.safeParse(probe);
+  return parsed.success ? parsed.data : null;
+}
