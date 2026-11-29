@@ -55,7 +55,8 @@ export type AttachmentAlert = "INSOLVENCY_DECLARE" | "JUDICIAL_SEPARATE" | "RENE
 export type AttachmentDecision =
   | { kind: "REJECT"; reason: "NO_CONVENTION" }
   | { kind: "ATTACH"; dossierId: string; alerts: AttachmentAlert[] }
-  | { kind: "CHOOSE_DOSSIER"; dossierIds: string[] } // du plus récent au plus ancien
+  // Dossiers du plus récent au plus ancien ; `alerts` : alertes de procédure, quel que soit le dossier choisi.
+  | { kind: "CHOOSE_DOSSIER"; dossiers: { id: string; status: DossierStatus }[]; alerts: AttachmentAlert[] }
   | { kind: "NEW"; conventionIds: string[]; alerts: AttachmentAlert[] }; // >1 id = le gestionnaire choisit
 
 /** Alertes d'un rattachement à un dossier de ce statut. */
@@ -71,9 +72,10 @@ export function decideAttachment(dossiers: DossierLite[], applicable: Convention
   if (applicable.length === 0) return { kind: "REJECT", reason: "NO_CONVENTION" };
 
   const open = dossiers.filter((d) => !isClosed(d.status));
-  const newAlerts: AttachmentAlert[] = [];
-  if (open.some((d) => d.status === "INSOLVENCY")) newAlerts.push("INSOLVENCY_DECLARE");
-  if (open.some((d) => d.status === "TO_JUDICIAL")) newAlerts.push("JUDICIAL_SEPARATE");
+  // Alertes de procédure : valent pour toute nouvelle créance du débiteur, rattachée ou non (§2).
+  const procedureAlerts: AttachmentAlert[] = [];
+  if (open.some((d) => d.status === "INSOLVENCY")) procedureAlerts.push("INSOLVENCY_DECLARE");
+  if (open.some((d) => d.status === "TO_JUDICIAL")) procedureAlerts.push("JUDICIAL_SEPARATE");
 
   const byId = new Map(applicable.map((c) => [c.id, c]));
   const attachable = open
@@ -85,10 +87,11 @@ export function decideAttachment(dossiers: DossierLite[], applicable: Convention
     .sort((a, b) => b.openedAt.getTime() - a.openedAt.getTime());
 
   if (attachable.length === 1) {
-    return { kind: "ATTACH", dossierId: attachable[0].id, alerts: alertsForStatus(attachable[0].status) };
+    return { kind: "ATTACH", dossierId: attachable[0].id, alerts: mergeAlerts([alertsForStatus(attachable[0].status), procedureAlerts]) };
   }
-  if (attachable.length > 1) return { kind: "CHOOSE_DOSSIER", dossierIds: attachable.map((d) => d.id) };
-  return { kind: "NEW", conventionIds: applicable.map((c) => c.id), alerts: newAlerts };
+  if (attachable.length > 1)
+    return { kind: "CHOOSE_DOSSIER", dossiers: attachable.map((d) => ({ id: d.id, status: d.status })), alerts: procedureAlerts };
+  return { kind: "NEW", conventionIds: applicable.map((c) => c.id), alerts: procedureAlerts };
 }
 
 export type InvoiceDecisionInput = {
@@ -131,13 +134,15 @@ export function planEntry(invoices: InvoiceDecisionInput[], conventions: Convent
         place(`E:${dec.dossierId}`, () => ({ kind: "EXISTING", dossierId: dec.dossierId, invoiceKeys: [], alerts: [] }), inv.invoiceKey, dec.alerts);
         break;
       case "CHOOSE_DOSSIER": {
+        const chosen = dec.dossiers.find((d) => d.id === inv.chosenDossierId);
         if (inv.chosenDossierId === undefined) {
-          plan.pending.push({ invoiceKey: inv.invoiceKey, need: "DOSSIER", options: dec.dossierIds });
-        } else if (!dec.dossierIds.includes(inv.chosenDossierId)) {
+          plan.pending.push({ invoiceKey: inv.invoiceKey, need: "DOSSIER", options: dec.dossiers.map((d) => d.id) });
+        } else if (chosen === undefined) {
           plan.rejected.push({ invoiceKey: inv.invoiceKey, reason: "INVALID_CHOICE" });
         } else {
-          const id = inv.chosenDossierId;
-          place(`E:${id}`, () => ({ kind: "EXISTING", dossierId: id, invoiceKeys: [], alerts: [] }), inv.invoiceKey, []);
+          const id = chosen.id;
+          const alerts = mergeAlerts([alertsForStatus(chosen.status), dec.alerts]);
+          place(`E:${id}`, () => ({ kind: "EXISTING", dossierId: id, invoiceKeys: [], alerts: [] }), inv.invoiceKey, alerts);
         }
         break;
       }

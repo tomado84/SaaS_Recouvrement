@@ -184,6 +184,46 @@ describe.skipIf(!hasDb)("saisie de dossier", () => {
     expect(alerts.map((e) => e.payload)).toEqual([{ code: "INSOLVENCY_DECLARE" }]);
   });
 
+  it("rattachement à un dossier ouvert alors qu'un autre est en procédure collective : INSOLVENCY_DECLARE", async () => {
+    const { actor, mandant } = await setup();
+    const debtor = company();
+    const first = await okResult(actor, entry(mandant.id, debtor, [invoice()]));
+    await setStatus(first.dossiers[0].dossierId, "INSOLVENCY");
+    const debtorId = await debtorIdOf(first.dossiers[0].dossierId);
+    const second = await okResult(actor, entry(mandant.id, { ...debtor, existingDebtorId: debtorId }, [invoice()]));
+    const secondId = second.dossiers[0].dossierId;
+    await setStatus(secondId, "AMICABLE");
+
+    const third = await okResult(actor, entry(mandant.id, { ...debtor, existingDebtorId: debtorId }, [invoice()]));
+    expect(third.dossiers[0]).toMatchObject({ dossierId: secondId, created: false, alerts: ["INSOLVENCY_DECLARE"] });
+    const alerts = (await eventsOf(secondId)).filter((e) => e.type === "ALERT").map((e) => e.payload);
+    expect(alerts).toEqual([{ code: "INSOLVENCY_DECLARE" }, { code: "INSOLVENCY_DECLARE" }]);
+  });
+
+  it("CHOOSE_DOSSIER vers un dossier PAYMENT_PLAN : alerte RENEGOTIATE", async () => {
+    const { actor, mandant } = await setup();
+    const debtor = company();
+    const first = await okResult(actor, entry(mandant.id, debtor, [invoice()]));
+    const a = first.dossiers[0].dossierId;
+    const debtorId = await debtorIdOf(a);
+    // Deux dossiers ouverts de la même convention : le second naît pendant que le premier est au judiciaire.
+    await setStatus(a, "TO_JUDICIAL");
+    const second = await okResult(actor, entry(mandant.id, { ...debtor, existingDebtorId: debtorId }, [invoice()]));
+    const b = second.dossiers[0].dossierId;
+    await setStatus(a, "AMICABLE");
+    await setStatus(b, "PAYMENT_PLAN");
+
+    const input = entry(mandant.id, { ...debtor, existingDebtorId: debtorId }, [invoice()]);
+    const preview = await previewDossierEntry(actor.organizationId, input, NOW);
+    expect(preview.plan.pending.map((p) => p.need)).toEqual(["DOSSIER"]);
+    const chosen = { ...input, invoices: [{ ...input.invoices[0], chosenDossierId: b }] };
+    const r = await okResult(actor, chosen);
+    expect(r.dossiers[0]).toMatchObject({ dossierId: b, created: false, alerts: ["RENEGOTIATE"] });
+    // La première alerte (JUDICIAL_SEPARATE) date de la création de b.
+    expect((await eventsOf(b)).filter((e) => e.type === "ALERT").map((e) => e.payload))
+      .toEqual([{ code: "JUDICIAL_SEPARATE" }, { code: "RENEGOTIATE" }]);
+  });
+
   it("deux factures de conventions différentes donnent deux dossiers", async () => {
     const { actor, mandant, convention } = await setup({ validTo: new Date("2026-06-30T00:00:00Z") });
     const second = await db.convention.create({

@@ -80,6 +80,25 @@ describe.skipIf(!hasDb)("modification des dossiers", () => {
 
   // ───────── addClaim ─────────
 
+  it("ajout à un dossier PROMISED : accepté, avec alerte RENEGOTIATE (comme à la saisie)", async () => {
+    const { actor, mandant } = await setup();
+    const { dossierId } = await createDossier(actor, mandant.id);
+    await setStatus(dossierId, "PROMISED");
+    expect(await addClaim(actor, dossierId, invoice(), NOW)).toEqual({ status: "OK" });
+    expect((await eventsOf(dossierId, "ALERT")).map((e) => e.payload)).toEqual([{ code: "RENEGOTIATE" }]);
+  });
+
+  it("ajout alors que le débiteur a un dossier en procédure collective : alerte INSOLVENCY_DECLARE", async () => {
+    const { actor, mandant } = await setup();
+    const debtor = company();
+    const first = await createDossier(actor, mandant.id, debtor);
+    await setStatus(first.dossierId, "INSOLVENCY");
+    const second = await createDossier(actor, mandant.id, { ...debtor, existingDebtorId: first.debtorId });
+    await db.dossierEvent.deleteMany({ where: { dossierId: second.dossierId, type: "ALERT" } });
+    expect(await addClaim(actor, second.dossierId, invoice(), NOW)).toEqual({ status: "OK" });
+    expect((await eventsOf(second.dossierId, "ALERT")).map((e) => e.payload)).toEqual([{ code: "INSOLVENCY_DECLARE" }]);
+  });
+
   it("ajoute une créance au dossier, journalise CLAIM_ADDED et dénormalise le mandant", async () => {
     const { actor, mandant } = await setup();
     const { dossierId } = await createDossier(actor, mandant.id);

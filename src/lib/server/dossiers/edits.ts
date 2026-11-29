@@ -3,7 +3,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { normalizeEmail } from "@/lib/domain/auth-rules";
 import { editPolicy } from "@/lib/domain/completeness";
 import { validateClaimEntry, type ClaimEntry, type DebtorEntry } from "@/lib/domain/dossier-entry-schema";
-import { applicableConventions } from "@/lib/domain/dossier-grouping";
+import { alertsForStatus, applicableConventions, type AttachmentAlert } from "@/lib/domain/dossier-grouping";
 import { isClosed } from "@/lib/domain/dossier-status";
 import { formatEUR } from "@/lib/domain/money";
 import {
@@ -169,6 +169,13 @@ export async function addClaim(actor: EntryActor, dossierId: string, claim: Clai
     const cents = entryCents(claim);
     await tx.claimLine.createMany({ data: claim.lines.map((l, i) => ({ claimId: created.id, component: l.component, amount: cents[i] })) });
     await userEvent(tx, actor, dossierId, "CLAIM_ADDED", { invoiceRef, reason: "ATTACHED" });
+    // Mêmes alertes qu'un rattachement à la saisie (§2) ; l'ajout n'est pas refusé pour autant (§7.5).
+    const siblings = await tx.dossier.findMany({
+      where: { organizationId, mandantId, debtorId: dossier.debtorId }, select: { status: true }, orderBy: { id: "asc" },
+    });
+    const alerts: AttachmentAlert[] = [...alertsForStatus(dossier.status)];
+    if (siblings.some((d) => d.status === "INSOLVENCY") && !alerts.includes("INSOLVENCY_DECLARE")) alerts.push("INSOLVENCY_DECLARE");
+    for (const code of alerts) await userEvent(tx, actor, dossierId, "ALERT", { code });
     await syncCompleteness(tx, organizationId, dossierId, now);
     return OK;
   });

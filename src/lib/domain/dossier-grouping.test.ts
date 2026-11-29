@@ -117,7 +117,17 @@ describe("decideAttachment (tableau de regroupement)", () => {
   });
   it("deux ouverts → CHOOSE_DOSSIER du plus récent au plus ancien", () => {
     const r = decideAttachment([dos("old", "AMICABLE", "c1", "2025-01-01"), dos("new", "READY", "c1", "2025-05-01")], app);
-    expect(r).toEqual({ kind: "CHOOSE_DOSSIER", dossierIds: ["new", "old"] });
+    expect(r).toEqual({
+      kind: "CHOOSE_DOSSIER", dossiers: [{ id: "new", status: "READY" }, { id: "old", status: "AMICABLE" }], alerts: [],
+    });
+  });
+  it("rattachement à côté d'un dossier en procédure collective → INSOLVENCY_DECLARE en plus", () => {
+    const r = decideAttachment([dos("x", "PROMISED"), dos("i", "INSOLVENCY")], app);
+    expect(r).toEqual({ kind: "ATTACH", dossierId: "x", alerts: ["RENEGOTIATE", "INSOLVENCY_DECLARE"] });
+  });
+  it("CHOOSE_DOSSIER porte les alertes de procédure (collective, judiciaire)", () => {
+    const r = decideAttachment([dos("a", "AMICABLE", "c1", "2025-01-01"), dos("b", "AMICABLE", "c1", "2025-05-01"), dos("j", "TO_JUDICIAL")], app);
+    expect(r).toMatchObject({ kind: "CHOOSE_DOSSIER", alerts: ["JUDICIAL_SEPARATE"] });
   });
   it("plusieurs conventions applicables sans dossier → NEW à choisir", () => {
     expect(decideAttachment([], [conv("c1"), conv("c2")])).toEqual({ kind: "NEW", conventionIds: ["c1", "c2"], alerts: [] });
@@ -159,13 +169,22 @@ describe("planEntry", () => {
     expect(p.rejected).toEqual([{ invoiceKey: "F1", reason: "NO_CONVENTION" }]);
   });
   it("CHOOSE_DOSSIER sans choix → pending DOSSIER ; choix valide → EXISTING", () => {
-    const dec = { kind: "CHOOSE_DOSSIER" as const, dossierIds: ["d2", "d1"] };
+    const dec = { kind: "CHOOSE_DOSSIER" as const, dossiers: [{ id: "d2", status: "AMICABLE" as const }, { id: "d1", status: "READY" as const }], alerts: [] };
     expect(planEntry([inv("F1", dec)], []).pending).toEqual([{ invoiceKey: "F1", need: "DOSSIER", options: ["d2", "d1"] }]);
     const p = planEntry([inv("F1", dec, { chosenDossierId: "d1" })], []);
     expect(p.targets).toEqual([{ kind: "EXISTING", dossierId: "d1", invoiceKeys: ["F1"], alerts: [] }]);
   });
+  it("CHOOSE_DOSSIER vers un dossier PAYMENT_PLAN → RENEGOTIATE, plus les alertes de procédure", () => {
+    const dec = {
+      kind: "CHOOSE_DOSSIER" as const,
+      dossiers: [{ id: "d2", status: "AMICABLE" as const }, { id: "d1", status: "PAYMENT_PLAN" as const }],
+      alerts: ["INSOLVENCY_DECLARE" as const],
+    };
+    const p = planEntry([inv("F1", dec, { chosenDossierId: "d1" })], []);
+    expect(p.targets).toEqual([{ kind: "EXISTING", dossierId: "d1", invoiceKeys: ["F1"], alerts: ["RENEGOTIATE", "INSOLVENCY_DECLARE"] }]);
+  });
   it("choix de dossier invalide → rejected", () => {
-    const p = planEntry([inv("F1", { kind: "CHOOSE_DOSSIER", dossierIds: ["d1"] }, { chosenDossierId: "zz" })], []);
+    const p = planEntry([inv("F1", { kind: "CHOOSE_DOSSIER", dossiers: [{ id: "d1", status: "READY" }], alerts: [] }, { chosenDossierId: "zz" })], []);
     expect(p.rejected).toEqual([{ invoiceKey: "F1", reason: "INVALID_CHOICE" }]);
   });
   it("NEW avec plusieurs conventions : pending sans choix, rejected si invalide, cible si valide", () => {
