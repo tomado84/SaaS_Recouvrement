@@ -2,7 +2,14 @@
 // « use client », ni db ni server-only) : importable par la page serveur (cookie) et testable.
 import { z } from "zod";
 import { checkComponent, FIXED_INDEMNITY_CENTS } from "@/lib/domain/claims";
-import { DossierEntrySchema, type ClaimEntry, type DebtorEntry, type DossierEntryInput } from "@/lib/domain/dossier-entry-schema";
+import {
+  debtorBaseOf,
+  DossierEntrySchema,
+  type ClaimEntry,
+  type DebtorBase,
+  type DebtorEntry,
+  type DossierEntryInput,
+} from "@/lib/domain/dossier-entry-schema";
 import { normalizeRefKey, normalizeSiren, parseAmountCents, parseDateOnly } from "@/lib/domain/normalize";
 import type { ClaimComponent, DebtorType } from "@/lib/domain/types";
 
@@ -24,8 +31,10 @@ export const conventionLabel = (c: ConventionOption) =>
   `${c.reference} (${c.validTo === null ? `depuis le ${c.validFrom}` : `du ${c.validFrom} au ${c.validTo}`})`;
 
 // Champs en chaînes, tels que saisis. Emails et téléphones : plusieurs valeurs séparées par des virgules.
+// `base` : le débiteur retenu tel qu'il a été chargé, envoyé avec la saisie (debtorBase).
 export type DebtorDraft = {
   existingDebtorId?: string;
+  base?: DebtorBase;
   type: DebtorType;
   name: string; siren: string; clientRef: string;
   emails: string; phones: string;
@@ -80,12 +89,13 @@ export function emptyDraft(today: string): EntryDraft {
 
 // ───────────── Modifications ─────────────
 
-type DebtorPatch = Partial<Omit<DebtorDraft, "existingDebtorId">>;
+type DebtorPatch = Partial<Omit<DebtorDraft, "existingDebtorId" | "base">>;
 type InvoicePatch = Partial<Omit<InvoiceDraft, "key" | "lines">>;
 export type EntryAction =
   | { type: "setMandant"; mandantId: string }
   | { type: "setDebtor"; patch: DebtorPatch }
-  | { type: "useExistingDebtor"; debtorId: string; fields: DebtorPatch }
+  | { type: "useExistingDebtor"; debtorId: string; base: DebtorBase }
+  | { type: "rebaseDebtor"; base: DebtorBase }
   | { type: "clearExistingDebtor" }
   | { type: "declineDebtor"; debtorId: string }
   | { type: "setInvoice"; index: number; patch: InvoicePatch }
@@ -104,7 +114,7 @@ export function entryReducer(draft: EntryDraft, action: EntryAction): EntryDraft
       // Le débiteur retenu, les refus et les choix appartiennent au mandant précédent.
       return {
         ...draft, mandantId: action.mandantId, declinedDebtorIds: [],
-        debtor: { ...draft.debtor, existingDebtorId: undefined },
+        debtor: { ...draft.debtor, existingDebtorId: undefined, base: undefined },
         invoices: draft.invoices.map(clearChoices),
       };
     case "setDebtor": {
@@ -115,16 +125,32 @@ export function entryReducer(draft: EntryDraft, action: EntryAction): EntryDraft
         invoices: typeChanged ? draft.invoices.map(clearChoices) : draft.invoices,
       };
     }
-    case "useExistingDebtor":
-      return { ...draft, debtor: { ...draft.debtor, ...action.fields, existingDebtorId: action.debtorId }, invoices: draft.invoices.map(clearChoices) };
+    case "useExistingDebtor": {
+      const base = debtorBaseOf(action.base);
+      return { ...draft, debtor: { ...debtorToDraft(base), existingDebtorId: action.debtorId, base }, invoices: draft.invoices.map(clearChoices) };
+    }
+    case "rebaseDebtor": {
+      // Coordonnées modifiées par ailleurs : un champ que le gestionnaire n'a pas touché prend la
+      // valeur à jour, un champ qu'il a modifié garde sa saisie.
+      const { existingDebtorId, base: old } = draft.debtor;
+      if (existingDebtorId === undefined || old === undefined) return draft;
+      const base = debtorBaseOf(action.base);
+      const before = debtorToDraft(old);
+      const fresh = debtorToDraft(base);
+      const merged = { ...fresh };
+      for (const k of Object.keys(fresh) as (keyof typeof fresh)[]) {
+        if (draft.debtor[k] !== before[k]) (merged as Record<string, unknown>)[k] = draft.debtor[k];
+      }
+      return { ...draft, debtor: { ...merged, existingDebtorId, base } };
+    }
     case "clearExistingDebtor":
-      return { ...draft, debtor: { ...draft.debtor, existingDebtorId: undefined }, invoices: draft.invoices.map(clearChoices) };
+      return { ...draft, debtor: { ...draft.debtor, existingDebtorId: undefined, base: undefined }, invoices: draft.invoices.map(clearChoices) };
     case "declineDebtor": {
       const declinedDebtorIds = draft.declinedDebtorIds.includes(action.debtorId)
         ? draft.declinedDebtorIds : [...draft.declinedDebtorIds, action.debtorId];
       const wasRetained = draft.debtor.existingDebtorId === action.debtorId;
       return wasRetained
-        ? { ...draft, declinedDebtorIds, debtor: { ...draft.debtor, existingDebtorId: undefined }, invoices: draft.invoices.map(clearChoices) }
+        ? { ...draft, declinedDebtorIds, debtor: { ...draft.debtor, existingDebtorId: undefined, base: undefined }, invoices: draft.invoices.map(clearChoices) }
         : { ...draft, declinedDebtorIds };
     }
     case "setInvoice":
@@ -243,26 +269,22 @@ function buildInvoices(draft: EntryDraft): DossierEntryInput["invoices"] {
 function buildInput(draft: EntryDraft): DossierEntryInput {
   return {
     mandantId: draft.mandantId, debtor: buildDebtor(draft.debtor), invoices: buildInvoices(draft),
+    ...(draft.debtor.existingDebtorId !== undefined && draft.debtor.base !== undefined && { debtorBase: draft.debtor.base }),
     ...(draft.declinedDebtorIds.length > 0 && { declinedDebtorIds: draft.declinedDebtorIds }),
   };
 }
 
 /** Débiteur du brouillon → coordonnées envoyées à la modification d'un débiteur existant. */
 export function debtorDraftToEntry(d: DebtorDraft): Omit<DebtorEntry, "existingDebtorId"> {
-  const entry = buildDebtor({ ...d, existingDebtorId: undefined });
+  const entry = buildDebtor({ ...d, existingDebtorId: undefined, base: undefined });
   delete entry.existingDebtorId;
   return entry;
 }
 
 // ───────────── Reprise de données enregistrées ─────────────
 
-type StoredDebtor = {
-  type: DebtorType; name: string; siren: string | null; clientRef: string | null; emails: string[]; phones: string[];
-  addressLine1: string | null; addressLine2: string | null; postalCode: string | null; city: string | null; country: string;
-};
-
 /** Débiteur enregistré → champs du brouillon (emails et téléphones séparés par des virgules). */
-export function debtorToDraft(d: StoredDebtor): Omit<DebtorDraft, "existingDebtorId"> {
+export function debtorToDraft(d: DebtorBase): Omit<DebtorDraft, "existingDebtorId" | "base"> {
   return {
     type: d.type, name: d.name, siren: d.siren ?? "", clientRef: d.clientRef ?? "",
     emails: d.emails.join(", "), phones: d.phones.join(", "),
@@ -398,6 +420,7 @@ export function draftToProbe(draft: EntryDraft, today: string): DossierEntryInpu
     mandantId: draft.mandantId,
     debtor,
     ...(draft.declinedDebtorIds.length > 0 && { declinedDebtorIds: draft.declinedDebtorIds }),
+    ...(d.existingDebtorId !== undefined && d.base !== undefined && { debtorBase: d.base }),
     invoices: [{ invoiceRef: "", label: "", originDate: today, entrustedAt: today, hasEnforceableTitle: false, lines: [{ component: "PRINCIPAL" as const, amount: "0" }] }],
   };
   const parsed = DossierEntrySchema.safeParse(probe);

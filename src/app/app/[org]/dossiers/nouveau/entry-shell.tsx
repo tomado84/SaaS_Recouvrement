@@ -141,6 +141,12 @@ function useEntryController(orgSlug: string, today: string, mandants: MandantOpt
         return;
       }
       showPreview(draft, result.preview, out.dossierConventions ?? {});
+      if (result.status === "CHANGED" && result.debtor) {
+        // Débiteur modifié par ailleurs : coordonnées rechargées, saisies du gestionnaire conservées.
+        apply({ type: "rebaseDebtor", base: result.debtor });
+        setMessage("Les coordonnées du débiteur ont été modifiées entre-temps : elles ont été rechargées (vos modifications sont conservées). Relisez-les puis vérifiez à nouveau.");
+        return;
+      }
       setMessage(result.status === "CHANGED"
         ? "La situation a changé, vérifiez à nouveau"
         : "La saisie comporte des erreurs : corrigez-les puis vérifiez à nouveau.");
@@ -156,7 +162,7 @@ function useEntryController(orgSlug: string, today: string, mandants: MandantOpt
         return;
       }
       if (latest.current.mandantId !== mandantId) return; // mandant changé pendant le chargement
-      refresh(apply({ type: "useExistingDebtor", debtorId, fields: out.debtor }));
+      refresh(apply({ type: "useExistingDebtor", debtorId, base: out.debtor }));
     });
   };
 

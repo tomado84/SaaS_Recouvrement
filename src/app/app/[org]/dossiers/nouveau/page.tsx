@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { cookies } from "next/headers";
+import { debtorBaseOf } from "@/lib/domain/dossier-entry-schema";
 import { formatDateOnly } from "@/lib/domain/normalize";
 import { db } from "@/lib/server/db";
 import { listMandants } from "@/lib/server/queries";
@@ -45,7 +46,7 @@ export default async function NouveauDossierPage({ params, searchParams }: PageP
     initialDraft = { ...emptyDraft(today), mandantId };
     const debtorId = typeof sp.debiteur === "string" ? sp.debiteur : "";
     const debtor = debtorId === "" ? null : await db.debtor.findFirst({ where: { id: debtorId, organizationId: ctx.org.id, mandantId } });
-    if (debtor) initialDraft.debtor = { ...debtorToDraft(debtor), existingDebtorId: debtor.id };
+    if (debtor) initialDraft.debtor = { ...debtorToDraft(debtor), existingDebtorId: debtor.id, base: debtorBaseOf(debtor) };
   }
 
   return (

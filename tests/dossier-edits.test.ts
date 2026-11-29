@@ -1,7 +1,7 @@
 import "dotenv/config";
 import { randomBytes } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
-import type { ClaimEntry, DebtorEntry, DossierEntryInput } from "@/lib/domain/dossier-entry-schema";
+import { debtorBaseOf, type ClaimEntry, type DebtorEntry, type DossierEntryInput } from "@/lib/domain/dossier-entry-schema";
 import type { DossierStatus } from "@/lib/domain/dossier-status";
 import { db } from "@/lib/server/db";
 import { ForbiddenError } from "@/lib/server/tenant";
@@ -50,11 +50,24 @@ async function setup(opts: Parameters<typeof createTestMandant>[1] = {}) {
   return { org, user, mandant, convention, actor };
 }
 
+/**
+ * Comme le client : un débiteur retenu est envoyé avec l'instantané chargé (debtorBase), lu ici
+ * en base juste avant l'appel si le test ne l'a pas fourni.
+ */
+async function withBase(input: DossierEntryInput): Promise<DossierEntryInput> {
+  const id = input.debtor.existingDebtorId;
+  if (id === undefined || input.debtorBase !== undefined) return input;
+  const row = await db.debtor.findUnique({ where: { id } });
+  return row ? { ...input, debtorBase: debtorBaseOf(row) } : input;
+}
+const commitWithBase = async (actor: EntryActor, input: DossierEntryInput, fingerprint: string, now: Date) =>
+  commitDossierEntry(actor, await withBase(input), fingerprint, now);
+
 /** Crée un dossier par le service de saisie et renvoie son id, son débiteur et sa première créance. */
 async function createDossier(actor: EntryActor, mandantId: string, debtor: DebtorEntry = company(), invoices: ClaimEntry[] = [invoice()]) {
   const input: DossierEntryInput = { mandantId, debtor, invoices };
   const preview = await previewDossierEntry(actor.organizationId, input, NOW);
-  const r = await commitDossierEntry(actor, input, preview.fingerprint, NOW);
+  const r = await commitWithBase(actor, input, preview.fingerprint, NOW);
   if (r.status !== "OK") throw new Error(`attendu OK, reçu ${r.status}`);
   const dossierId = r.dossiers[0].dossierId;
   const dossier = await db.dossier.findUniqueOrThrow({ where: { id: dossierId } });

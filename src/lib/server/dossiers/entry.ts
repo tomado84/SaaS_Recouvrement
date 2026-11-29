@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import { Prisma } from "@/generated/prisma/client";
 import { normalizeEmail } from "@/lib/domain/auth-rules";
 import {
+  debtorBaseOf,
   validateEntryInvoices,
+  type DebtorBase,
   type DebtorEntry,
   type DossierEntryInput,
 } from "@/lib/domain/dossier-entry-schema";
@@ -59,7 +61,8 @@ export type EntryPreview = {
 };
 export type EntryResult =
   | { status: "OK"; dossiers: { dossierId: string; reference: string; created: boolean; invoiceRefs: string[]; alerts: AttachmentAlert[] }[] }
-  | { status: "CHANGED"; preview: EntryPreview }
+  // `debtor` : coordonnées actuelles du débiteur retenu quand elles ont changé depuis leur chargement.
+  | { status: "CHANGED"; preview: EntryPreview; debtor?: DebtorBase }
   | { status: "INVALID"; preview: EntryPreview };
 
 // ───────────── Débiteur ─────────────
@@ -93,6 +96,14 @@ export function debtorFields(d: Omit<DebtorEntry, "existingDebtorId">): DebtorFi
     postalCode: trimOrNull(d.address.postalCode),
     city: trimOrNull(d.address.city),
     country: trimOrNull(d.address.country) ?? "FR",
+  };
+}
+
+/** Débiteur enregistré → saisie, pour le normaliser comme une saisie (debtorFields). */
+function baseToEntry(b: DebtorBase): Omit<DebtorEntry, "existingDebtorId"> {
+  return {
+    type: b.type, name: b.name, siren: b.siren ?? "", clientRef: b.clientRef ?? "", emails: b.emails, phones: b.phones,
+    address: { addressLine1: b.addressLine1, addressLine2: b.addressLine2, postalCode: b.postalCode, city: b.city, country: b.country },
   };
 }
 
@@ -308,6 +319,11 @@ export async function commitDossierEntry(
       async (tx) => {
         await lockMandant(tx, organizationId, input.mandantId);
         const { preview, existing, dossiers } = await computePreview(tx, organizationId, input, now);
+        // Débiteur retenu modifié (par un collègue) depuis son chargement : on ne l'écrase pas.
+        const current = existing ? debtorBaseOf(existing) : null;
+        const baseStale = current !== null &&
+          (input.debtorBase === undefined || stableStringify(debtorBaseOf(input.debtorBase)) !== stableStringify(current));
+        if (baseStale) return { status: "CHANGED", preview, debtor: current };
         if (preview.fingerprint !== expectedFingerprint) return { status: "CHANGED", preview };
         const { plan } = preview;
         if (preview.debtorErrors.length > 0 || preview.invoiceErrors.length > 0 || plan.pending.length > 0 || plan.rejected.length > 0) return { status: "INVALID", preview };
@@ -321,10 +337,18 @@ export async function commitDossierEntry(
         let debtorId: string;
         if (existing) {
           debtorId = existing.id;
+          // Seuls les champs que le gestionnaire a modifiés par rapport à l'instantané chargé.
+          const base = snapshot(debtorFields(baseToEntry(input.debtorBase!)));
+          const wanted = snapshot(fields);
+          const changed = Object.fromEntries(
+            (Object.keys(wanted) as (keyof DebtorFields)[])
+              .filter((k) => stableStringify(wanted[k]) !== stableStringify(base[k]))
+              .map((k) => [k, wanted[k]]),
+          ) as Partial<DebtorFields>;
           const before = snapshot(existing);
-          const after = snapshot(fields);
+          const after = { ...before, ...changed };
           if (stableStringify(before) !== stableStringify(after)) {
-            await tx.debtor.update({ where: { id: debtorId }, data: after });
+            await tx.debtor.update({ where: { id: debtorId }, data: changed });
             for (const d of dossiers.filter((x) => !isClosed(x.status))) {
               await userEvent(d.id, "DEBTOR_UPDATED", { before, after });
               touched.add(d.id);

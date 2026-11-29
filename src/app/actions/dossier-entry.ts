@@ -2,8 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { debtorToDraft } from "@/app/app/[org]/dossiers/nouveau/entry-draft";
-import { DossierEntrySchema, type DossierEntryInput } from "@/lib/domain/dossier-entry-schema";
+import { debtorBaseOf, DossierEntrySchema, type DebtorBase } from "@/lib/domain/dossier-entry-schema";
 import { db } from "@/lib/server/db";
 import { commitDossierEntry, previewDossierEntry, type EntryPreview, type EntryResult } from "@/lib/server/dossiers/entry";
 import { audit, ForbiddenError, requireOrg } from "@/lib/server/tenant";
@@ -73,25 +72,22 @@ export async function commitEntryAction(
   });
 }
 
-export type ExistingDebtorFields = {
-  type: DossierEntryInput["debtor"]["type"];
-  name: string; siren: string; clientRef: string; emails: string; phones: string;
-  addressLine1: string; addressLine2: string; postalCode: string; city: string; country: string;
-};
-
 const LoadDebtorSchema = z.object({ mandantId: z.string().min(1), debtorId: z.string().min(1) });
 
-/** Coordonnées d'un débiteur proposé, reprises dans le brouillon après « Oui, c'est lui ». */
+/**
+ * Débiteur proposé, tel qu'enregistré : ses coordonnées sont reprises dans le brouillon après
+ * « Oui, c'est lui » et l'instantané est renvoyé avec la saisie (debtorBase).
+ */
 export async function loadDebtorAction(
   orgSlug: string,
   mandantId: unknown,
   debtorId: unknown,
-): Promise<{ error?: string; debtor?: ExistingDebtorFields }> {
+): Promise<{ error?: string; debtor?: DebtorBase }> {
   return guarded(orgSlug, async (ctx) => {
     const parsed = LoadDebtorSchema.safeParse({ mandantId, debtorId });
     if (!parsed.success) return { error: invalidMessage(parsed.error) };
     const d = await db.debtor.findFirst({ where: { id: parsed.data.debtorId, organizationId: ctx.org.id, mandantId: parsed.data.mandantId } });
     if (!d) return { error: "Débiteur introuvable chez ce mandant." };
-    return { debtor: debtorToDraft(d) };
+    return { debtor: debtorBaseOf(d) };
   });
 }

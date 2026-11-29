@@ -1,7 +1,7 @@
 import "dotenv/config";
 import { randomBytes } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
-import type { DossierEntryInput, DebtorEntry, ClaimEntry } from "@/lib/domain/dossier-entry-schema";
+import { debtorBaseOf, type DossierEntryInput, type DebtorEntry, type ClaimEntry } from "@/lib/domain/dossier-entry-schema";
 import type { DossierStatus } from "@/lib/domain/dossier-status";
 import { db } from "@/lib/server/db";
 import { ForbiddenError } from "@/lib/server/tenant";
@@ -48,10 +48,23 @@ async function setup(opts: Parameters<typeof createTestMandant>[1] = {}) {
   return { org, user, mandant, convention, actor };
 }
 
+/**
+ * Comme le client : un débiteur retenu est envoyé avec l'instantané chargé (debtorBase), lu ici
+ * en base juste avant l'appel si le test ne l'a pas fourni.
+ */
+async function withBase(input: DossierEntryInput): Promise<DossierEntryInput> {
+  const id = input.debtor.existingDebtorId;
+  if (id === undefined || input.debtorBase !== undefined) return input;
+  const row = await db.debtor.findUnique({ where: { id } });
+  return row ? { ...input, debtorBase: debtorBaseOf(row) } : input;
+}
+const commitWithBase = async (actor: EntryActor, input: DossierEntryInput, fingerprint: string, now: Date) =>
+  commitDossierEntry(actor, await withBase(input), fingerprint, now);
+
 /** Aperçu puis enregistrement avec l'empreinte de l'aperçu. */
 async function previewAndCommit(actor: EntryActor, input: DossierEntryInput) {
   const preview = await previewDossierEntry(actor.organizationId, input, NOW);
-  return commitDossierEntry(actor, input, preview.fingerprint, NOW);
+  return commitWithBase(actor, input, preview.fingerprint, NOW);
 }
 
 async function okResult(actor: EntryActor, input: DossierEntryInput) {
@@ -279,7 +292,7 @@ describe.skipIf(!hasDb)("saisie de dossier", () => {
     expect(preview.invoiceErrors).toEqual([{ index: 0, messages: [`Facture déjà confiée (dossier ${first.dossiers[0].reference})`] }]);
     expect(preview.plan.targets).toEqual([]);
 
-    const r = await commitDossierEntry(actor, again, preview.fingerprint, NOW);
+    const r = await commitWithBase(actor, again, preview.fingerprint, NOW);
     expect(r.status).toBe("INVALID");
     expect(await db.claim.count({ where: { mandantId: mandant.id } })).toBe(1);
   });
@@ -290,7 +303,7 @@ describe.skipIf(!hasDb)("saisie de dossier", () => {
     const preview = await previewDossierEntry(actor.organizationId, bad, NOW);
     expect(preview.invoiceErrors).toHaveLength(1);
     expect(preview.invoiceErrors[0].index).toBe(0);
-    const r = await commitDossierEntry(actor, bad, preview.fingerprint, NOW);
+    const r = await commitWithBase(actor, bad, preview.fingerprint, NOW);
     expect(r.status).toBe("INVALID");
     expect(await db.dossier.count({ where: { mandantId: mandant.id } })).toBe(0);
   });
@@ -345,6 +358,58 @@ describe.skipIf(!hasDb)("saisie de dossier", () => {
     expect(payload.after.emails).toEqual(["nouveau@test.invalid"]);
   });
 
+  it("débiteur retenu modifié par un collègue depuis son chargement : CHANGED avec les coordonnées à jour, rien n'est écrasé", async () => {
+    const { actor, mandant } = await setup();
+    const debtor = company();
+    const first = await okResult(actor, entry(mandant.id, debtor, [invoice()]));
+    const debtorId = await debtorIdOf(first.dossiers[0].dossierId);
+    const loaded = debtorBaseOf(await db.debtor.findUniqueOrThrow({ where: { id: debtorId } }));
+
+    // Le collègue change l'email après le chargement ; le gestionnaire modifie seulement le téléphone.
+    await db.debtor.update({ where: { id: debtorId }, data: { emails: ["collegue@test.invalid"] } });
+    const mine = { ...entry(mandant.id, { ...debtor, existingDebtorId: debtorId, phones: ["0102030405"] }, [invoice()]), debtorBase: loaded };
+    const preview = await previewDossierEntry(actor.organizationId, mine, NOW);
+    const r = await commitDossierEntry(actor, mine, preview.fingerprint, NOW);
+    expect(r.status).toBe("CHANGED");
+    if (r.status !== "CHANGED") return;
+    expect(r.debtor?.emails).toEqual(["collegue@test.invalid"]);
+    const stored = await db.debtor.findUniqueOrThrow({ where: { id: debtorId } });
+    expect(stored.emails).toEqual(["collegue@test.invalid"]);
+    expect(stored.phones).toEqual([]);
+    expect(await db.claim.count({ where: { dossierId: first.dossiers[0].dossierId } })).toBe(1);
+  });
+
+  it("débiteur retenu sans instantané chargé : CHANGED avec les coordonnées actuelles", async () => {
+    const { actor, mandant } = await setup();
+    const debtor = company();
+    const first = await okResult(actor, entry(mandant.id, debtor, [invoice()]));
+    const debtorId = await debtorIdOf(first.dossiers[0].dossierId);
+    const input = entry(mandant.id, { ...debtor, existingDebtorId: debtorId }, [invoice()]);
+    const preview = await previewDossierEntry(actor.organizationId, input, NOW);
+    const r = await commitDossierEntry(actor, input, preview.fingerprint, NOW);
+    expect(r.status === "CHANGED" && r.debtor?.name).toBe(debtor.name);
+  });
+
+  it("n'écrit que les champs du débiteur modifiés par rapport à l'instantané chargé", async () => {
+    const { actor, mandant } = await setup();
+    const debtor = company();
+    const first = await okResult(actor, entry(mandant.id, debtor, [invoice()]));
+    const dossierId = first.dossiers[0].dossierId;
+    const debtorId = await debtorIdOf(dossierId);
+    // Valeur enregistrée sous une forme que la saisie normaliserait (ex. reprise de données).
+    await db.debtor.update({ where: { id: debtorId }, data: { emails: ["Compta@Test.Invalid"] } });
+    const loaded = debtorBaseOf(await db.debtor.findUniqueOrThrow({ where: { id: debtorId } }));
+
+    const mine = { ...entry(mandant.id, { ...debtor, existingDebtorId: debtorId, emails: loaded.emails, phones: ["0102030405"] }, [invoice()]), debtorBase: loaded };
+    await okResult(actor, mine);
+    const stored = await db.debtor.findUniqueOrThrow({ where: { id: debtorId } });
+    expect(stored.phones).toEqual(["0102030405"]);
+    expect(stored.emails).toEqual(["Compta@Test.Invalid"]); // non modifié par le gestionnaire : non réécrit
+    const payload = (await eventsOf(dossierId)).filter((e) => e.type === "DEBTOR_UPDATED")[0].payload as { before: { phones: string[] }; after: { phones: string[]; emails: string[] } };
+    expect(payload.before.phones).toEqual([]);
+    expect(payload.after).toMatchObject({ phones: ["0102030405"], emails: ["Compta@Test.Invalid"] });
+  });
+
   it("renvoie CHANGED si un collègue a créé le dossier entre l'aperçu et l'enregistrement", async () => {
     const { actor, mandant, org } = await setup();
     const { user: colleague } = await createTestUser({ orgId: org.id, role: "AGENT" });
@@ -355,7 +420,7 @@ describe.skipIf(!hasDb)("saisie de dossier", () => {
 
     await okResult({ organizationId: org.id, userId: colleague.id }, entry(mandant.id, debtor, [invoice()]));
 
-    const r = await commitDossierEntry(actor, mine, preview.fingerprint, NOW);
+    const r = await commitWithBase(actor, mine, preview.fingerprint, NOW);
     expect(r.status).toBe("CHANGED");
     if (r.status !== "CHANGED") return;
     expect(r.preview.debtorProposals).toHaveLength(1);
@@ -376,7 +441,7 @@ describe.skipIf(!hasDb)("saisie de dossier", () => {
     expect(preview.plan.targets[0].kind).toBe("NEW");
     await setStatus(firstId, "AMICABLE"); // réouverture simulée : le plan devient un rattachement
 
-    const r = await commitDossierEntry(actor, mine, preview.fingerprint, NOW);
+    const r = await commitWithBase(actor, mine, preview.fingerprint, NOW);
     expect(r.status).toBe("CHANGED");
     if (r.status === "CHANGED") expect(r.preview.plan.targets[0]).toMatchObject({ kind: "EXISTING", dossierId: firstId });
   });
@@ -388,8 +453,8 @@ describe.skipIf(!hasDb)("saisie de dossier", () => {
 
     await warmPool();
     const results = await Promise.allSettled([
-      commitDossierEntry(actor, input, preview.fingerprint, NOW),
-      commitDossierEntry(actor, input, preview.fingerprint, NOW),
+      commitWithBase(actor, input, preview.fingerprint, NOW),
+      commitWithBase(actor, input, preview.fingerprint, NOW),
     ]);
     const statuses = results.map((r) => (r.status === "fulfilled" ? r.value.status : `rejected: ${String(r.reason)}`)).sort();
     expect(statuses).toEqual(["CHANGED", "OK"]);
@@ -432,12 +497,12 @@ describe.skipIf(!hasDb)("saisie de dossier", () => {
     const sirenChange = entry(mandant.id, { ...debtor, existingDebtorId: debtorId, siren: "732829320" }, [invoice()]);
     const p1 = await previewDossierEntry(actor.organizationId, sirenChange, NOW);
     expect(p1.debtorErrors).toEqual([`Le SIREN du débiteur ne peut plus être modifié : le dossier ${first.dossiers[0].reference} est en relance.`]);
-    expect((await commitDossierEntry(actor, sirenChange, p1.fingerprint, NOW)).status).toBe("INVALID");
+    expect((await commitWithBase(actor, sirenChange, p1.fingerprint, NOW)).status).toBe("INVALID");
 
     const typeChange = entry(mandant.id, { ...debtor, existingDebtorId: debtorId, type: "CONSUMER" }, [invoice()]);
     const p2 = await previewDossierEntry(actor.organizationId, typeChange, NOW);
     expect(p2.debtorErrors).toContain(`Le type du débiteur ne peut plus être modifié : le dossier ${first.dossiers[0].reference} est en relance.`);
-    expect((await commitDossierEntry(actor, typeChange, p2.fingerprint, NOW)).status).toBe("INVALID");
+    expect((await commitWithBase(actor, typeChange, p2.fingerprint, NOW)).status).toBe("INVALID");
 
     const stored = await db.debtor.findUniqueOrThrow({ where: { id: debtorId } });
     expect({ type: stored.type, siren: stored.siren }).toEqual({ type: "COMPANY", siren: "552100554" });
@@ -467,13 +532,13 @@ describe.skipIf(!hasDb)("saisie de dossier", () => {
     const p1 = await previewDossierEntry(actor.organizationId, sameRef, NOW);
     expect(p1.debtorProposals.map((p) => p.rule)).toEqual(["CLIENT_REF"]);
     expect(p1.debtorErrors).toEqual(["Ce code client appartient déjà au débiteur Garage Durand : confirmez-le ou corrigez le code."]);
-    expect((await commitDossierEntry(actor, sameRef, p1.fingerprint, NOW)).status).toBe("INVALID");
+    expect((await commitWithBase(actor, sameRef, p1.fingerprint, NOW)).status).toBe("INVALID");
 
     // SIREN déjà porté, code client différent.
     const sameSiren = entry(mandant.id, company({ name: "Autre", siren: "552100554" }), [invoice()]);
     const p2 = await previewDossierEntry(actor.organizationId, sameSiren, NOW);
     expect(p2.debtorErrors).toEqual(["Ce SIREN appartient déjà au débiteur Garage Durand : confirmez-le ou corrigez le SIREN."]);
-    expect((await commitDossierEntry(actor, sameSiren, p2.fingerprint, NOW)).status).toBe("INVALID");
+    expect((await commitWithBase(actor, sameSiren, p2.fingerprint, NOW)).status).toBe("INVALID");
 
     // Débiteur confirmé auquel on donne le code client d'un autre.
     const other = await okResult(actor, entry(mandant.id, company({ name: "Café Leroy" }), [invoice()]));
@@ -481,7 +546,7 @@ describe.skipIf(!hasDb)("saisie de dossier", () => {
     const steal = entry(mandant.id, company({ name: "Café Leroy", existingDebtorId: otherId, clientRef: known.clientRef }), [invoice()]);
     const p3 = await previewDossierEntry(actor.organizationId, steal, NOW);
     expect(p3.debtorErrors).toEqual(["Ce code client appartient déjà au débiteur Garage Durand : confirmez-le ou corrigez le code."]);
-    expect((await commitDossierEntry(actor, steal, p3.fingerprint, NOW)).status).toBe("INVALID");
+    expect((await commitWithBase(actor, steal, p3.fingerprint, NOW)).status).toBe("INVALID");
 
     // Le débiteur confirmé lui-même ne se signale pas.
     const self = entry(mandant.id, { ...known, existingDebtorId: knownId }, [invoice()]);

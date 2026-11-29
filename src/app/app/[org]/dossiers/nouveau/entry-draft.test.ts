@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { DossierEntrySchema } from "@/lib/domain/dossier-entry-schema";
+import { DossierEntrySchema, type DebtorBase } from "@/lib/domain/dossier-entry-schema";
 import {
   claimToInvoiceDraft, debtorDraftToEntry, debtorToDraft, draftKey, draftToInput, draftToProbe, emptyDraft, entryReducer,
   invoiceToClaimEntry, stepErrors, unansweredProposals, visibleDebtorInfo, type EntryAction, type EntryDraft, type StoredClaim,
 } from "./entry-draft";
 
 const TODAY = "2026-11-28";
+const KNOWN: DebtorBase = {
+  type: "COMPANY", name: "Connu", siren: null, clientRef: "C-01", emails: ["connu@test.invalid"], phones: [],
+  addressLine1: "1 rue A", addressLine2: null, postalCode: "75001", city: "Paris", country: "FR",
+};
 
 function filledDraft(): EntryDraft {
   let d = emptyDraft(TODAY);
@@ -69,7 +73,7 @@ describe("draftToInput", () => {
 describe("entryReducer", () => {
   it("changer de mandant oublie le débiteur retenu et les choix de convention ou de dossier", () => {
     let d = filledDraft();
-    d = entryReducer(d, { type: "useExistingDebtor", debtorId: "d1", fields: { name: "Connu" } });
+    d = entryReducer(d, { type: "useExistingDebtor", debtorId: "d1", base: KNOWN });
     d = entryReducer(d, { type: "setInvoice", index: 0, patch: { chosenConventionId: "c1" } });
     d = entryReducer(d, { type: "setMandant", mandantId: "m2" });
     expect(d.debtor.existingDebtorId).toBeUndefined();
@@ -120,7 +124,7 @@ describe("draftKey (vérification périmée)", () => {
 
   it("idem après « Oui, c'est lui » puis « Non »", () => {
     const base = filledDraft();
-    const yes: EntryAction = { type: "useExistingDebtor", debtorId: "d1", fields: { name: "Connu" } };
+    const yes: EntryAction = { type: "useExistingDebtor", debtorId: "d1", base: KNOWN };
     expect(draftKey(entryReducer(base, yes))).toBe(draftKey(entryReducer(base, yes)));
     const no = entryReducer(entryReducer(base, yes), { type: "clearExistingDebtor" });
     expect(draftKey(no)).not.toBe(draftKey(entryReducer(base, yes)));
@@ -154,7 +158,7 @@ describe("propositions de débiteur sans réponse", () => {
     expect(unansweredProposals(info, filledDraft())).toEqual([{ debtorId: "d1" }]);
   });
   it("« Oui, c'est lui » ou « Non » y répondent", () => {
-    const yes = entryReducer(filledDraft(), { type: "useExistingDebtor", debtorId: "d1", fields: {} });
+    const yes = entryReducer(filledDraft(), { type: "useExistingDebtor", debtorId: "d1", base: KNOWN });
     expect(unansweredProposals(info, yes)).toEqual([]);
     expect(unansweredProposals(null, filledDraft())).toEqual([]);
   });
@@ -166,7 +170,7 @@ describe("propositions de débiteur sans réponse", () => {
     expect(draftKey(no)).not.toBe(draftKey(base));
   });
   it("« Non » sur le débiteur retenu le désélectionne ; changer de mandant oublie les refus", () => {
-    let d = entryReducer(filledDraft(), { type: "useExistingDebtor", debtorId: "d1", fields: {} });
+    let d = entryReducer(filledDraft(), { type: "useExistingDebtor", debtorId: "d1", base: KNOWN });
     d = entryReducer(d, { type: "declineDebtor", debtorId: "d1" });
     expect(d.debtor.existingDebtorId).toBeUndefined();
     expect(d.declinedDebtorIds).toEqual(["d1"]);
@@ -259,5 +263,29 @@ describe("reprise d'une créance enregistrée (fiche dossier)", () => {
       type: "COMPANY", name: "Société Test", siren: "123456789", clientRef: "", emails: ["a@test.invalid"], phones: [],
       address: { addressLine1: "1 rue A", addressLine2: null, postalCode: "75001", city: "Paris", country: "FR" },
     });
+  });
+});
+
+describe("débiteur retenu : instantané chargé (debtorBase)", () => {
+  it("« Oui, c'est lui » reprend les coordonnées et envoie l'instantané avec la saisie", () => {
+    const d = entryReducer(filledDraft(), { type: "useExistingDebtor", debtorId: "d1", base: KNOWN });
+    expect(d.debtor).toMatchObject({ existingDebtorId: "d1", name: "Connu", emails: "connu@test.invalid", clientRef: "C-01" });
+    const res = draftToInput(d);
+    expect(res.ok && res.input.debtorBase).toEqual(KNOWN);
+    expect(res.ok && "base" in res.input.debtor).toBe(false);
+  });
+  it("sans débiteur retenu, aucun instantané n'est envoyé", () => {
+    let d = entryReducer(filledDraft(), { type: "useExistingDebtor", debtorId: "d1", base: KNOWN });
+    d = entryReducer(d, { type: "clearExistingDebtor" });
+    const res = draftToInput(d);
+    expect(res.ok && res.input.debtorBase).toBeUndefined();
+  });
+  it("rechargement après CHANGED : les champs modifiés par le gestionnaire sont gardés, les autres pris à jour", () => {
+    let d = entryReducer(filledDraft(), { type: "useExistingDebtor", debtorId: "d1", base: KNOWN });
+    d = entryReducer(d, { type: "setDebtor", patch: { phones: "0102030405" } });
+    const fresh: DebtorBase = { ...KNOWN, emails: ["collegue@test.invalid"], city: "Lyon" };
+    d = entryReducer(d, { type: "rebaseDebtor", base: fresh });
+    expect(d.debtor).toMatchObject({ existingDebtorId: "d1", phones: "0102030405", emails: "collegue@test.invalid", city: "Lyon" });
+    expect(d.debtor.base).toEqual(fresh);
   });
 });

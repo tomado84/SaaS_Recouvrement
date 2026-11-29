@@ -41,9 +41,38 @@ export const DebtorEntrySchema = z.object({
   address: PostalAddressSchema,
 });
 
+/** Débiteur tel qu'enregistré (champs repris dans le brouillon), chargé au « Oui, c'est lui ». */
+export const DebtorBaseSchema = z.object({
+  type: z.enum(["COMPANY", "CONSUMER"]),
+  name: z.string(),
+  siren: z.string().nullable(),
+  clientRef: z.string().nullable(),
+  emails: z.array(z.string()),
+  phones: z.array(z.string()),
+  addressLine1: z.string().nullable(),
+  addressLine2: z.string().nullable(),
+  postalCode: z.string().nullable(),
+  city: z.string().nullable(),
+  country: z.string(),
+});
+export type DebtorBase = z.infer<typeof DebtorBaseSchema>;
+
+/** Instantané d'un débiteur enregistré (ligne de base ou objet plus large) : seuls ses champs saisissables. */
+export function debtorBaseOf(d: DebtorBase): DebtorBase {
+  return {
+    type: d.type, name: d.name, siren: d.siren, clientRef: d.clientRef, emails: [...d.emails], phones: [...d.phones],
+    addressLine1: d.addressLine1, addressLine2: d.addressLine2, postalCode: d.postalCode, city: d.city, country: d.country,
+  };
+}
+
 export const DossierEntrySchema = z.object({
   mandantId: z.string().min(1),
   debtor: DebtorEntrySchema,
+  /**
+   * Débiteur retenu (existingDebtorId) tel qu'il a été chargé : s'il a changé depuis, l'enregistrement
+   * renvoie CHANGED ; sinon seuls les champs modifiés par rapport à lui sont écrits.
+   */
+  debtorBase: DebtorBaseSchema.optional(),
   invoices: z.array(ClaimEntrySchema).min(1).max(50),
   /** Débiteurs proposés auxquels le gestionnaire a répondu « Non » (§2) : une proposition sans réponse bloque. */
   declinedDebtorIds: z.array(z.string().min(1)).max(50).optional(),
