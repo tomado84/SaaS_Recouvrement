@@ -90,3 +90,6 @@ Qualité et tests :
 - `.env` local contient une vraie `ENCRYPTION_KEY` (non commité).
 - Après une migration, redémarrer le serveur de dev : il garde en mémoire l'ancien client Prisma.
 - Code TOTP de démo du moment : `npm run db:seed` l'affiche (attention : le seed efface la base), ou `npx tsx -e 'import {currentTotp} from "./src/lib/server/auth/totp"; console.log(currentTotp("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"))'`.
+
+> **Sprint 2A (saisie manuelle des dossiers et complétude) : fait** sur la branche `feat/phase1-sprint2-saisie-dossiers` ([plan](2026-11-28-phase1-sprint2a-saisie-dossiers.md), [design](../specs/2026-11-28-phase1-sprint2a-saisie-dossiers-design.md)). Suite : revue finale de la branche, puis morceau B (conventions versionnées avec PDF signé).
+

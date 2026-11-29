@@ -66,8 +66,8 @@ Les congés de fin d'année (21 déc. → 1er janv.) sont absorbés par la phase
 **Sprint 2 (14 déc. → 8 janv., congés inclus) — import de portefeuille**
 - [ ] Import CSV/Excel : assistant de correspondance des colonnes, aperçu, détection des doublons, rapport d'erreurs téléchargeable
 - [ ] Modèles d'import enregistrés par mandant
-- [ ] Contrôle de complétude automatique → statut `READY` ou `INCOMPLETE` avec motifs
-- [ ] Saisie et modification manuelle d'un dossier, d'un débiteur et de ses créances (avec les règles L111-8 et B2B/B2C)
+- [x] Contrôle de complétude automatique → statut `READY` ou `INCOMPLETE` avec motifs
+- [x] Saisie et modification manuelle d'un dossier, d'un débiteur et de ses créances (avec les règles L111-8 et B2B/B2C)
 - [ ] Gestion des conventions : versions, dates de validité, PDF signé, contrôle « convention valide à la date »
 - [ ] Recherche globale (référence, nom, SIREN, email)
 

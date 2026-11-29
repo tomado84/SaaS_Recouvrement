@@ -68,6 +68,19 @@ npm run agence:creer -- --slug martin --renvoyer --env .env.preprod   # exemple 
 
 La réinitialisation de la 2FA par l'exploitant n'envoie pas d'email : prévenez le titulaire par un autre canal.
 
+## Créer un dossier
+
+Menu **Dossiers → Nouveau dossier** (droit `dossier.write`). Deux modes, au choix : l'**assistant** (4 étapes guidées, proposé par défaut) et le **formulaire** (une seule page). Le dernier choix est mémorisé. Les deux modes appliquent les mêmes règles.
+
+Règle de regroupement : **un dossier par débiteur et par mandant**.
+- Une nouvelle créance rejoint le dossier ouvert du même débiteur chez le même mandant (même code client, ou même SIREN) ; chaque créance garde sa propre horloge. Un particulier n'est jamais reconnu sur le seul nom : la correspondance est proposée, le gestionnaire confirme.
+- Nouveau dossier si le dossier existant est clôturé, en procédure judiciaire ou collective (avec alerte), si la convention applicable diffère, ou si la convention impose un dossier par facture. Jamais de regroupement entre deux mandants.
+- Une même facture (même numéro, même mandant) n'existe qu'une fois, même dans un dossier clôturé.
+
+Chaque dossier est classé **Prêt** ou **Incomplet** et la fiche liste les motifs (adresse du mandant manquante, convention non valide à la date de prise en charge, aucun moyen de contact, créance prescrite ou avec une composante interdite, etc.). Le statut est recalculé à chaque modification.
+
+Une fois le dossier en relance (à partir de `AMICABLE`) : les coordonnées du débiteur restent modifiables, les montants d'une créance peuvent seulement diminuer (une hausse = nouvelle créance), aucune créance ne se supprime, et le type et le SIREN du débiteur sont verrouillés. Avant, tout est modifiable.
+
 ## Commandes
 
 | Commande | Rôle |
