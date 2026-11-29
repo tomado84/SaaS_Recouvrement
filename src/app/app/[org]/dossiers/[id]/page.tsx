@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { addNote, transitionDossier } from "@/app/actions/dossiers";
 import { StatusBadge } from "@/components/status-badge";
-import { editPolicy } from "@/lib/domain/completeness";
+import { editPolicy, requiresCompleteness } from "@/lib/domain/completeness";
 import { APPROVAL_REQUIRED, STATUS_LABELS, allowedTransitions, type DossierStatus } from "@/lib/domain/dossier-status";
 import { formatEUR } from "@/lib/domain/money";
 import { formatDateOnly } from "@/lib/domain/normalize";
@@ -28,11 +28,13 @@ export default async function DossierPage({ params, searchParams }: PageProps<"/
   const policy = editPolicy(status);
   const editable = canWrite && policy !== "READ_ONLY";
   const completeness = await loadCompleteness(ctx.org.id, d.id);
-  // « Prêt » n'est proposé que pour un dossier complet (le service le refuse aussi).
+  // « Prêt » et « Amiable » (depuis Prêt ou Suspendu) ne sont proposés que pour un dossier complet
+  // (le service le refuse aussi).
+  const blockedByIssues = (t: DossierStatus) => requiresCompleteness(status, t) && completeness.issues.length > 0;
   const transitions = canWrite
-    ? allowedTransitions(status).filter((t) =>
-        (!APPROVAL_REQUIRED.includes(t) || ctx.can("dossier.approve")) && (t !== "READY" || completeness.issues.length === 0))
+    ? allowedTransitions(status).filter((t) => (!APPROVAL_REQUIRED.includes(t) || ctx.can("dossier.approve")) && !blockedByIssues(t))
     : [];
+  const heldBack = canWrite ? allowedTransitions(status).filter(blockedByIssues) : [];
   const actorNames = await eventActorNames(d.events);
 
   // Bandeau après une saisie : seuls les dossiers de cette agence sont listés.
@@ -113,8 +115,10 @@ export default async function DossierPage({ params, searchParams }: PageProps<"/
         <div className="card">
           <h2 className="mb-2 font-medium">Actions</h2>
           {transitions.length === 0 && <p className="text-sm text-slate-500">Aucune action disponible.</p>}
-          {canWrite && completeness.issues.length > 0 && allowedTransitions(status).includes("READY") && (
-            <p className="mb-2 text-xs text-slate-500">« Prêt » sera possible une fois les motifs de complétude corrigés.</p>
+          {heldBack.length > 0 && (
+            <p className="mb-2 text-xs text-slate-500">
+              {heldBack.map((t) => `« ${STATUS_LABELS[t]} »`).join(" et ")} {heldBack.length > 1 ? "seront possibles" : "sera possible"} une fois les motifs de complétude corrigés.
+            </p>
           )}
           <div className="flex flex-wrap gap-2">
             {transitions.map((t) => (

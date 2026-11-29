@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autoStatus, dossierCompleteness, editPolicy, type CompletenessInput } from "./completeness";
+import { autoStatus, dossierCompleteness, editPolicy, requiresCompleteness, type CompletenessInput } from "./completeness";
 
 const d = (s: string) => new Date(`${s}T00:00:00Z`);
 const NOW = d("2026-11-28");
@@ -102,5 +102,18 @@ describe("editPolicy", () => {
     expect(editPolicy("IMPORTED")).toBe("FULL");
     expect(editPolicy("AMICABLE")).toBe("LIMITED");
     expect(editPolicy("CLOSED_PAID")).toBe("READ_ONLY");
+  });
+});
+
+describe("requiresCompleteness", () => {
+  it("Prêt, et Amiable depuis Prêt ou Suspendu, exigent un dossier complet", () => {
+    expect(requiresCompleteness("INCOMPLETE", "READY")).toBe(true);
+    expect(requiresCompleteness("READY", "AMICABLE")).toBe(true);
+    expect(requiresCompleteness("ON_HOLD", "AMICABLE")).toBe(true);
+  });
+  it("le retour en Amiable depuis une suspension de relance (promesse, litige…) n'est pas bloqué", () => {
+    expect(requiresCompleteness("PROMISED", "AMICABLE")).toBe(false);
+    expect(requiresCompleteness("DISPUTED", "AMICABLE")).toBe(false);
+    expect(requiresCompleteness("READY", "ON_HOLD")).toBe(false);
   });
 });

@@ -89,6 +89,14 @@ export function autoStatus(current: DossierStatus, issueCount: number): DossierS
   return target === current ? null : target;
 }
 
+/**
+ * Transitions manuelles réservées à un dossier complet : Prêt, et l'entrée en relance (Amiable)
+ * depuis Prêt ou Suspendu — un « Prêt » peut être périmé si les données ont changé hors saisie.
+ */
+export function requiresCompleteness(from: DossierStatus, to: DossierStatus): boolean {
+  return to === "READY" || (to === "AMICABLE" && (from === "READY" || from === "ON_HOLD"));
+}
+
 export type EditPolicy = "FULL" | "LIMITED" | "READ_ONLY";
 
 export function editPolicy(status: DossierStatus): EditPolicy {

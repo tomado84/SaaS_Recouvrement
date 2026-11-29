@@ -409,6 +409,33 @@ describe.skipIf(!hasDb)("modification des dossiers", () => {
     expect(await statusOf(dossierId)).toBe("ON_HOLD");
   });
 
+  it("transition : « Amiable » depuis un « Prêt » périmé est refusé et le dossier repasse Incomplet", async () => {
+    const { actor, mandant } = await setup();
+    const { dossierId, debtorId } = await createDossier(actor, mandant.id);
+    expect(await statusOf(dossierId)).toBe("READY");
+    // Le débiteur perd ses contacts par un autre chemin (ex. import) sans recalcul de complétude.
+    await db.debtor.update({ where: { id: debtorId }, data: { emails: [], addressLine1: null } });
+
+    const r = await transitionDossierStatus(actor, dossierId, "AMICABLE", null, NOW);
+    expect(r.status).toBe("REFUSED");
+    if (r.status === "REFUSED") expect(r.message).toMatch(/ne peut pas passer à Amiable.*moyen de contact/);
+    expect(await statusOf(dossierId)).toBe("INCOMPLETE");
+    expect((await eventsOf(dossierId, "STATUS_CHANGED")).at(-1)!.payload).toEqual({ from: "READY", to: "INCOMPLETE", reason: "COMPLETENESS" });
+  });
+
+  it("transition : « Amiable » depuis Suspendu exige un dossier complet ; accepté s'il l'est", async () => {
+    const { actor, mandant } = await setup();
+    const { dossierId, debtorId } = await createDossier(actor, mandant.id);
+    await setStatus(dossierId, "ON_HOLD");
+    await db.debtor.update({ where: { id: debtorId }, data: { emails: [], addressLine1: null } });
+    expect((await transitionDossierStatus(actor, dossierId, "AMICABLE", null, NOW)).status).toBe("REFUSED");
+    expect(await statusOf(dossierId)).toBe("ON_HOLD");
+
+    await db.debtor.update({ where: { id: debtorId }, data: { emails: ["retour@test.invalid"] } });
+    expect(await transitionDossierStatus(actor, dossierId, "AMICABLE", null, NOW)).toEqual({ status: "OK" });
+    expect(await statusOf(dossierId)).toBe("AMICABLE");
+  });
+
   it("transition : refus d'une transition interdite et d'un dossier d'une autre agence", async () => {
     const { actor, mandant } = await setup();
     const { dossierId } = await createDossier(actor, mandant.id);
