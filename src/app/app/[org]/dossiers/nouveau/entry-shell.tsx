@@ -17,6 +17,7 @@ import {
   type InvoiceDraft,
   type MandantOption,
   type WizardStep,
+  unansweredProposals,
   visibleDebtorInfo,
 } from "./entry-draft";
 import { EntryForm } from "./entry-form";
@@ -36,6 +37,8 @@ export type EntryController = {
   fieldErrors: Record<string, string>;
   /** Propositions et erreurs du débiteur issues du dernier aperçu (sortie de champ ou vérification). */
   debtor: { proposals: DebtorProposal[]; errors: string[] } | null;
+  /** Propositions affichées sans réponse « Oui » / « Non » : bloquent la suite et la création. */
+  unanswered: DebtorProposal[];
   review: EntryReviewState | null;
   /** La saisie a changé depuis la dernière vérification. */
   stale: boolean;
@@ -58,7 +61,6 @@ function useEntryController(orgSlug: string, today: string, mandants: MandantOpt
   const latest = useRef(initial);
   const [showErrors, setShowErrors] = useState(false);
   const [debtor, setDebtor] = useState<DebtorInfo | null>(null);
-  const [rejected, setRejected] = useState<string[]>([]);
   const [review, setReview] = useState<EntryReviewState | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, startTransition] = useTransition();
@@ -159,17 +161,19 @@ function useEntryController(orgSlug: string, today: string, mandants: MandantOpt
   };
 
   const rejectProposal = (debtorId: string) => {
-    setRejected((r) => [...r, debtorId]);
-    if (draft.debtor.existingDebtorId === debtorId) refresh(apply({ type: "clearExistingDebtor" }));
+    // Le refus fait partie de la saisie (envoyé au serveur) : nouvel aperçu ou nouvelle recherche.
+    refresh(apply({ type: "declineDebtor", debtorId }));
   };
 
   const choose: EntryController["choose"] = (index, patch) => {
     refresh(apply({ type: "setInvoice", index, patch }));
   };
 
+  const visible = visibleDebtorInfo(debtor, draft);
   return {
     orgSlug, today, mandants, draft, apply, fieldErrors,
-    debtor: visibleDebtorInfo(debtor, draft, rejected),
+    debtor: visible,
+    unanswered: unansweredProposals(visible, draft),
     review,
     stale,
     message, busy,

@@ -189,6 +189,13 @@ async function computePreview(client: Tx, organizationId: string, input: Dossier
     : [];
 
   const debtorErrors = await checkDebtor(client, organizationId, mandantId, fields, existing, dossiers);
+  // Débiteur proposé ni confirmé (existingDebtorId) ni refusé : bloquant, sinon doublon silencieux.
+  const declined = input.declinedDebtorIds ?? [];
+  const unanswered = debtorProposals.filter((p) => !declined.includes(p.debtorId));
+  if (unanswered.length > 0 && debtorErrors.length === 0)
+    debtorErrors.push(
+      `Un débiteur déjà connu chez ce mandant correspond (${unanswered.map((p) => p.name).join(", ")}) : répondez « Oui, c’est lui » ou « Non » avant de créer le dossier.`,
+    );
 
   // Erreurs de saisie, puis factures déjà confiées à ce mandant (quel que soit le statut du dossier).
   const errors = new Map<number, string[]>();

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DossierEntrySchema } from "@/lib/domain/dossier-entry-schema";
 import {
   claimToInvoiceDraft, debtorDraftToEntry, debtorToDraft, draftKey, draftToInput, draftToProbe, emptyDraft, entryReducer,
-  invoiceToClaimEntry, stepErrors, visibleDebtorInfo, type EntryAction, type EntryDraft, type StoredClaim,
+  invoiceToClaimEntry, stepErrors, unansweredProposals, visibleDebtorInfo, type EntryAction, type EntryDraft, type StoredClaim,
 } from "./entry-draft";
 
 const TODAY = "2026-11-28";
@@ -138,11 +138,39 @@ describe("visibleDebtorInfo", () => {
 
   it("n'affiche pas les propositions d'un autre mandant (réponse tardive comprise)", () => {
     const d = entryReducer(filledDraft(), { type: "setMandant", mandantId: "m2" });
-    expect(visibleDebtorInfo(info, d, [])).toBeNull();
+    expect(visibleDebtorInfo(info, d)).toBeNull();
   });
 
   it("masque les débiteurs refusés", () => {
-    expect(visibleDebtorInfo(info, filledDraft(), ["d1"])?.proposals).toEqual([{ debtorId: "d2" }]);
+    const d = entryReducer(filledDraft(), { type: "declineDebtor", debtorId: "d1" });
+    expect(visibleDebtorInfo(info, d)?.proposals).toEqual([{ debtorId: "d2" }]);
+  });
+});
+
+describe("propositions de débiteur sans réponse", () => {
+  const info = { proposals: [{ debtorId: "d1" }], errors: [] };
+
+  it("une proposition affichée, ni confirmée ni refusée, attend une réponse", () => {
+    expect(unansweredProposals(info, filledDraft())).toEqual([{ debtorId: "d1" }]);
+  });
+  it("« Oui, c'est lui » ou « Non » y répondent", () => {
+    const yes = entryReducer(filledDraft(), { type: "useExistingDebtor", debtorId: "d1", fields: {} });
+    expect(unansweredProposals(info, yes)).toEqual([]);
+    expect(unansweredProposals(null, filledDraft())).toEqual([]);
+  });
+  it("« Non » est envoyé au serveur (declinedDebtorIds) et rend la vérification périmée", () => {
+    const base = filledDraft();
+    const no = entryReducer(base, { type: "declineDebtor", debtorId: "d1" });
+    const res = draftToInput(no);
+    expect(res.ok && res.input.declinedDebtorIds).toEqual(["d1"]);
+    expect(draftKey(no)).not.toBe(draftKey(base));
+  });
+  it("« Non » sur le débiteur retenu le désélectionne ; changer de mandant oublie les refus", () => {
+    let d = entryReducer(filledDraft(), { type: "useExistingDebtor", debtorId: "d1", fields: {} });
+    d = entryReducer(d, { type: "declineDebtor", debtorId: "d1" });
+    expect(d.debtor.existingDebtorId).toBeUndefined();
+    expect(d.declinedDebtorIds).toEqual(["d1"]);
+    expect(entryReducer(d, { type: "setMandant", mandantId: "m2" }).declinedDebtorIds).toEqual([]);
   });
 });
 

@@ -45,6 +45,8 @@ export const DossierEntrySchema = z.object({
   mandantId: z.string().min(1),
   debtor: DebtorEntrySchema,
   invoices: z.array(ClaimEntrySchema).min(1).max(50),
+  /** Débiteurs proposés auxquels le gestionnaire a répondu « Non » (§2) : une proposition sans réponse bloque. */
+  declinedDebtorIds: z.array(z.string().min(1)).max(50).optional(),
 });
 
 export type ClaimLineEntry = z.infer<typeof ClaimLineEntrySchema>;

@@ -224,6 +224,31 @@ describe.skipIf(!hasDb)("saisie de dossier", () => {
       .toEqual([{ code: "JUDICIAL_SEPARATE" }, { code: "RENEGOTIATE" }]);
   });
 
+  it("particulier même nom + contact : la proposition doit être confirmée ou refusée avant l'enregistrement", async () => {
+    const { actor, mandant } = await setup();
+    const consumer = (): DebtorEntry => ({
+      type: "CONSUMER", name: "Jeanne Durand", emails: ["jeanne@test.invalid"], phones: [],
+      address: { addressLine1: "5 rue Haute", addressLine2: null, postalCode: "69002", city: "Lyon", country: "FR" },
+    });
+    const first = await okResult(actor, entry(mandant.id, consumer(), [invoice()]));
+    const knownId = await debtorIdOf(first.dossiers[0].dossierId);
+
+    // Ni « Oui » ni « Non » : refus en français, rien n'est écrit.
+    const silent = entry(mandant.id, consumer(), [invoice()]);
+    const r = await previewAndCommit(actor, silent);
+    expect(r.status).toBe("INVALID");
+    if (r.status === "OK") return;
+    expect(r.preview.debtorProposals.map((p) => p.debtorId)).toEqual([knownId]);
+    expect(r.preview.debtorErrors.join()).toMatch(/déjà connu.*Oui.*Non/);
+    expect(await db.debtor.count({ where: { mandantId: mandant.id } })).toBe(1);
+
+    // « Non » : un nouveau débiteur est créé, en connaissance de cause.
+    const declined = { ...silent, declinedDebtorIds: [knownId] };
+    const ok = await okResult(actor, declined);
+    expect(ok.dossiers[0].created).toBe(true);
+    expect(await db.debtor.count({ where: { mandantId: mandant.id } })).toBe(2);
+  });
+
   it("deux factures de conventions différentes donnent deux dossiers", async () => {
     const { actor, mandant, convention } = await setup({ validTo: new Date("2026-06-30T00:00:00Z") });
     const second = await db.convention.create({

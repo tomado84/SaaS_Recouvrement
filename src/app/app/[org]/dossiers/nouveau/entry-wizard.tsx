@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { DebtorFields } from "./debtor-fields";
+import { DebtorFields, DebtorMatch } from "./debtor-fields";
 import { MandantFields } from "./entry-form";
 import { stepErrors, type WizardStep } from "./entry-draft";
 import { EntryReview } from "./entry-review";
@@ -26,7 +26,9 @@ export function EntryWizard({ entry, step, maxStep, onStep }: { entry: EntryCont
   const errors = stepErrors(draft, step);
   const shown = { ...entry, fieldErrors: showErrors ? errors : {} };
 
-  const valid = (s: WizardStep) => Object.keys(stepErrors(draft, s)).length === 0;
+  // L'étape Débiteur n'est franchie qu'une fois chaque proposition de débiteur connu tranchée.
+  const unanswered = entry.unanswered.length > 0;
+  const valid = (s: WizardStep) => Object.keys(stepErrors(draft, s)).length === 0 && (s !== 2 || !unanswered);
   // Seules les étapes déjà atteintes sont cliquables, si toutes les précédentes sont encore valides.
   const reachable = (s: WizardStep) => s <= Math.max(step, maxStep) && ([1, 2, 3] as WizardStep[]).filter((x) => x < s).every(valid);
 
@@ -75,6 +77,11 @@ export function EntryWizard({ entry, step, maxStep, onStep }: { entry: EntryCont
             {((entry.review === null && !entry.busy) || entry.stale) && (
               <button type="button" className="btn-secondary" onClick={() => entry.verify()} disabled={entry.busy}>Vérifier</button>
             )}
+            {unanswered && (
+              <div className="space-y-2">
+                <DebtorMatch entry={entry} />
+              </div>
+            )}
             <EntryReview entry={entry} />
           </div>
         )}
@@ -82,6 +89,9 @@ export function EntryWizard({ entry, step, maxStep, onStep }: { entry: EntryCont
 
       {showErrors && Object.keys(errors).length > 0 && (
         <p className="text-sm text-red-600" role="alert">Corrigez les champs signalés pour continuer.</p>
+      )}
+      {showErrors && step === 2 && Object.keys(errors).length === 0 && unanswered && (
+        <p className="text-sm text-red-600" role="alert">Indiquez si le débiteur déjà connu est le bon (« Oui, c’est lui » ou « Non ») pour continuer.</p>
       )}
       <div className="flex justify-between">
         <button type="button" className="btn-secondary" disabled={step === 1} onClick={() => go((step - 1) as WizardStep)}>Retour</button>

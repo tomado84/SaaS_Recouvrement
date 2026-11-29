@@ -27,13 +27,17 @@ export function EntryReview({ entry }: { entry: EntryController }) {
     return `Nouveau dossier${newTargets.length > 1 ? ` n° ${n}` : ""} · convention ${convention(t.conventionId)}`;
   };
 
-  const blocked = preview.debtorErrors.length > 0 || preview.invoiceErrors.length > 0 || plan.pending.length > 0 || plan.rejected.length > 0;
+  const blocked = entry.unanswered.length > 0 || preview.debtorErrors.length > 0 || preview.invoiceErrors.length > 0 || plan.pending.length > 0 || plan.rejected.length > 0;
   const canCreate = !blocked && !entry.stale && !entry.busy;
 
   return (
     <div className="space-y-3">
       {/* Les messages eux-mêmes sont affichés une seule fois, dans le bloc débiteur. */}
-      {preview.debtorErrors.length > 0 && <p className="text-sm text-red-600">Le débiteur est à corriger : voir le bloc Débiteur.</p>}
+      {entry.unanswered.length > 0 ? (
+        <p className="text-sm text-red-600">Un débiteur déjà connu correspond : répondez « Oui, c’est lui » ou « Non » avant de créer le dossier.</p>
+      ) : (
+        preview.debtorErrors.length > 0 && <p className="text-sm text-red-600">Le débiteur est à corriger : voir le bloc Débiteur.</p>
+      )}
       <ul className="divide-y divide-slate-100 rounded-md border border-slate-200 text-sm">
         {draft.invoices.map((inv, i) => {
           const key = normalizeRefKey(inv.invoiceRef);

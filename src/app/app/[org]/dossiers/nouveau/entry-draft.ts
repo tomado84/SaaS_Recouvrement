@@ -42,7 +42,8 @@ export type InvoiceDraft = {
   chosenConventionId?: string;
   chosenDossierId?: string;
 };
-export type EntryDraft = { mandantId: string; debtor: DebtorDraft; invoices: InvoiceDraft[] };
+/** `declinedDebtorIds` : débiteurs proposés auxquels le gestionnaire a répondu « Non ». */
+export type EntryDraft = { mandantId: string; debtor: DebtorDraft; invoices: InvoiceDraft[]; declinedDebtorIds: string[] };
 
 /** Composantes proposées dans les lignes (l'indemnité 40 € passe par sa case). */
 export const LINE_COMPONENTS: ClaimComponent[] = ["PRINCIPAL", "INTEREST", "PENALTY", "RECOVERY_FEE", "OTHER"];
@@ -73,6 +74,7 @@ export function emptyDraft(today: string): EntryDraft {
       addressLine1: "", addressLine2: "", postalCode: "", city: "", country: "FR",
     },
     invoices: [emptyInvoice(today)],
+    declinedDebtorIds: [],
   };
 }
 
@@ -85,6 +87,7 @@ export type EntryAction =
   | { type: "setDebtor"; patch: DebtorPatch }
   | { type: "useExistingDebtor"; debtorId: string; fields: DebtorPatch }
   | { type: "clearExistingDebtor" }
+  | { type: "declineDebtor"; debtorId: string }
   | { type: "setInvoice"; index: number; patch: InvoicePatch }
   | { type: "addInvoice"; today: string }
   | { type: "removeInvoice"; index: number }
@@ -98,9 +101,9 @@ const mapAt = <T,>(xs: T[], i: number, f: (x: T) => T) => xs.map((x, j) => (j ==
 export function entryReducer(draft: EntryDraft, action: EntryAction): EntryDraft {
   switch (action.type) {
     case "setMandant":
-      // Le débiteur retenu et les choix appartiennent au mandant précédent.
+      // Le débiteur retenu, les refus et les choix appartiennent au mandant précédent.
       return {
-        ...draft, mandantId: action.mandantId,
+        ...draft, mandantId: action.mandantId, declinedDebtorIds: [],
         debtor: { ...draft.debtor, existingDebtorId: undefined },
         invoices: draft.invoices.map(clearChoices),
       };
@@ -116,6 +119,14 @@ export function entryReducer(draft: EntryDraft, action: EntryAction): EntryDraft
       return { ...draft, debtor: { ...draft.debtor, ...action.fields, existingDebtorId: action.debtorId }, invoices: draft.invoices.map(clearChoices) };
     case "clearExistingDebtor":
       return { ...draft, debtor: { ...draft.debtor, existingDebtorId: undefined }, invoices: draft.invoices.map(clearChoices) };
+    case "declineDebtor": {
+      const declinedDebtorIds = draft.declinedDebtorIds.includes(action.debtorId)
+        ? draft.declinedDebtorIds : [...draft.declinedDebtorIds, action.debtorId];
+      const wasRetained = draft.debtor.existingDebtorId === action.debtorId;
+      return wasRetained
+        ? { ...draft, declinedDebtorIds, debtor: { ...draft.debtor, existingDebtorId: undefined }, invoices: draft.invoices.map(clearChoices) }
+        : { ...draft, declinedDebtorIds };
+    }
     case "setInvoice":
       return {
         ...draft,
@@ -229,6 +240,13 @@ function buildInvoices(draft: EntryDraft): DossierEntryInput["invoices"] {
   return draft.invoices.map((inv) => invoiceToClaimEntry(inv, draft.debtor.type));
 }
 
+function buildInput(draft: EntryDraft): DossierEntryInput {
+  return {
+    mandantId: draft.mandantId, debtor: buildDebtor(draft.debtor), invoices: buildInvoices(draft),
+    ...(draft.declinedDebtorIds.length > 0 && { declinedDebtorIds: draft.declinedDebtorIds }),
+  };
+}
+
 /** Débiteur du brouillon → coordonnées envoyées à la modification d'un débiteur existant. */
 export function debtorDraftToEntry(d: DebtorDraft): Omit<DebtorEntry, "existingDebtorId"> {
   const entry = buildDebtor({ ...d, existingDebtorId: undefined });
@@ -283,7 +301,7 @@ export function claimToInvoiceDraft(c: StoredClaim, debtorType: DebtorType, keep
 /** Brouillon d'une seule facture (ajout ou modification depuis la fiche), pour réutiliser le bloc facture. */
 export function singleInvoiceDraft(debtorType: DebtorType, invoice: InvoiceDraft): EntryDraft {
   const empty = emptyDraft(invoice.entrustedAt);
-  return { mandantId: "", debtor: { ...empty.debtor, type: debtorType }, invoices: [invoice] };
+  return { mandantId: "", debtor: { ...empty.debtor, type: debtorType }, invoices: [invoice], declinedDebtorIds: [] };
 }
 
 /** Facture vierge (ajout d'une créance depuis la fiche). */
@@ -312,7 +330,7 @@ export function draftToInput(draft: EntryDraft): { ok: true; input: DossierEntry
   invoicesErrors(draft, errors);
   if (Object.keys(errors).length > 0) return { ok: false, fieldErrors: errors };
 
-  const input = { mandantId: draft.mandantId, debtor: buildDebtor(draft.debtor), invoices: buildInvoices(draft) };
+  const input = buildInput(draft);
   const parsed = DossierEntrySchema.safeParse(input);
   if (!parsed.success) {
     // Filet : ne devrait pas arriver après les contrôles ci-dessus.
@@ -327,7 +345,7 @@ export function draftToInput(draft: EntryDraft): { ok: true; input: DossierEntry
  * ce contenu a changé, quel que soit l'objet qui le porte (état React, retour de `apply`…).
  */
 export function draftKey(draft: EntryDraft): string {
-  return JSON.stringify({ mandantId: draft.mandantId, debtor: buildDebtor(draft.debtor), invoices: buildInvoices(draft) });
+  return JSON.stringify(buildInput(draft));
 }
 
 /**
@@ -337,10 +355,21 @@ export function draftKey(draft: EntryDraft): string {
 export function visibleDebtorInfo<P extends { debtorId: string }>(
   info: { mandantId: string; proposals: P[]; errors: string[] } | null,
   draft: EntryDraft,
-  rejected: string[],
 ): { proposals: P[]; errors: string[] } | null {
   if (info === null || info.mandantId !== draft.mandantId) return null;
-  return { proposals: info.proposals.filter((p) => !rejected.includes(p.debtorId)), errors: info.errors };
+  return { proposals: info.proposals.filter((p) => !draft.declinedDebtorIds.includes(p.debtorId)), errors: info.errors };
+}
+
+/**
+ * Propositions affichées qui attendent « Oui, c'est lui » / « Non » : tant qu'il en reste, on ne
+ * quitte pas l'étape Débiteur et « Créer le dossier » reste bloqué (le serveur refuse aussi).
+ */
+export function unansweredProposals<P extends { debtorId: string }>(
+  visible: { proposals: P[] } | null,
+  draft: EntryDraft,
+): P[] {
+  if (visible === null || draft.debtor.existingDebtorId !== undefined) return [];
+  return visible.proposals.filter((p) => !draft.declinedDebtorIds.includes(p.debtorId));
 }
 
 /**
@@ -368,6 +397,7 @@ export function draftToProbe(draft: EntryDraft, today: string): DossierEntryInpu
   const probe = {
     mandantId: draft.mandantId,
     debtor,
+    ...(draft.declinedDebtorIds.length > 0 && { declinedDebtorIds: draft.declinedDebtorIds }),
     invoices: [{ invoiceRef: "", label: "", originDate: today, entrustedAt: today, hasEnforceableTitle: false, lines: [{ component: "PRINCIPAL" as const, amount: "0" }] }],
   };
   const parsed = DossierEntrySchema.safeParse(probe);
