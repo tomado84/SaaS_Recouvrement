@@ -91,5 +91,27 @@ Qualité et tests :
 - Après une migration, redémarrer le serveur de dev : il garde en mémoire l'ancien client Prisma.
 - Code TOTP de démo du moment : `npm run db:seed` l'affiche (attention : le seed efface la base), ou `npx tsx -e 'import {currentTotp} from "./src/lib/server/auth/totp"; console.log(currentTotp("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"))'`.
 
-> **Sprint 2A (saisie manuelle des dossiers et complétude) : fait** sur la branche `feat/phase1-sprint2-saisie-dossiers` ([plan](2026-11-28-phase1-sprint2a-saisie-dossiers.md), [design](../specs/2026-11-28-phase1-sprint2a-saisie-dossiers-design.md)). Suite : revue finale de la branche, puis morceau B (conventions versionnées avec PDF signé).
+> **Sprint 2A (saisie manuelle des dossiers et complétude) : fait** sur la branche `feat/phase1-sprint2-saisie-dossiers` ([plan](2026-11-28-phase1-sprint2a-saisie-dossiers.md), [design](../specs/2026-11-28-phase1-sprint2a-saisie-dossiers-design.md)). Revue finale de la branche faite et corrigée (401 tests). Suite : morceau B (conventions versionnées avec PDF signé).
+
+## Sprint 2A — points différés (à reprendre au bon moment)
+
+Avant l'import (morceau C) :
+- Recherche du débiteur à la sortie de champ : aujourd'hui un aperçu complet avec facture fictive ; prévoir une recherche dédiée.
+- Chargement de tous les débiteurs du mandant sous verrou, compteur de dossiers qui sérialise l'agence : à revoir pour les volumes d'import.
+- Garantir en base que `Claim.mandantId` = mandant du dossier (clé étrangère composite).
+- Forme de `CHOOSE_DOSSIER` : `dossiers: {id, status}[]` + `alerts` (l'import doit l'utiliser).
+- Brouillon avec débiteur retenu mais sans instantané `debtorBase` : boucle de « situation changée » possible.
+
+Avant le sprint paiements :
+- `updateClaim` (mode complet) et `deleteClaim` sans garde quand une ligne a déjà des paiements (`paid > 0`).
+
+Avant toute base réelle :
+- La migration ne dédoublonne pas les SIREN d'un même mandant avant la contrainte d'unicité ; débiteurs hérités rattachés à deux mandants (données de démo seulement).
+
+Petits points :
+- Page « Modifier le débiteur » : pas de contrôle d'instantané (dernière écriture gagne) ; pas de garde service quand tous les dossiers du débiteur sont clôturés.
+- Bandeau d'alertes jamais effacé (RENEGOTIATE reste après renégociation).
+- `addClaim` n'émet pas `JUDICIAL_SEPARATE` ; `todayInParis` repose sur le format `en-CA` (passer à `formatToParts`).
+- Téléphone « +33 (0)6… » mal normalisé ; ligne d'adresse sans lettres donne une clé « |75001 » (n'aboutit qu'à une proposition manquée).
+- Divers nettoyages : helpers exportés depuis `entry.ts`, `trimOrNull` dupliqué, audit des transitions (« from » lu hors transaction), `to` non validé par `z.enum`.
 
