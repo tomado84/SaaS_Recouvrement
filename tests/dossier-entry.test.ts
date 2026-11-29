@@ -533,11 +533,17 @@ describe.skipIf(!hasDb)("saisie de dossier", () => {
     expect(p1.debtorProposals.map((p) => p.rule)).toEqual(["CLIENT_REF"]);
     expect(p1.debtorErrors).toEqual(["Ce code client appartient déjà au débiteur Garage Durand : confirmez-le ou corrigez le code."]);
     expect((await commitWithBase(actor, sameRef, p1.fingerprint, NOW)).status).toBe("INVALID");
+    // Proposition refusée : plus rien à confirmer.
+    const refusedRef = await previewDossierEntry(actor.organizationId, { ...sameRef, declinedDebtorIds: [knownId] }, NOW);
+    expect(refusedRef.debtorErrors).toEqual(["Ce code client appartient déjà au débiteur Garage Durand : corrigez le code client."]);
 
-    // SIREN déjà porté, code client différent.
+    // SIREN déjà porté, code client différent : rien n'est proposé, donc rien à confirmer.
     const sameSiren = entry(mandant.id, company({ name: "Autre", siren: "552100554" }), [invoice()]);
     const p2 = await previewDossierEntry(actor.organizationId, sameSiren, NOW);
-    expect(p2.debtorErrors).toEqual(["Ce SIREN appartient déjà au débiteur Garage Durand : confirmez-le ou corrigez le SIREN."]);
+    expect(p2.debtorProposals).toEqual([]);
+    expect(p2.debtorErrors).toEqual([
+      `Ce SIREN appartient déjà au débiteur Garage Durand : corrigez le SIREN ou retrouvez ce débiteur par son code client (${known.clientRef}).`,
+    ]);
     expect((await commitWithBase(actor, sameSiren, p2.fingerprint, NOW)).status).toBe("INVALID");
 
     // Débiteur confirmé auquel on donne le code client d'un autre.
@@ -545,13 +551,27 @@ describe.skipIf(!hasDb)("saisie de dossier", () => {
     const otherId = await debtorIdOf(other.dossiers[0].dossierId);
     const steal = entry(mandant.id, company({ name: "Café Leroy", existingDebtorId: otherId, clientRef: known.clientRef }), [invoice()]);
     const p3 = await previewDossierEntry(actor.organizationId, steal, NOW);
-    expect(p3.debtorErrors).toEqual(["Ce code client appartient déjà au débiteur Garage Durand : confirmez-le ou corrigez le code."]);
+    expect(p3.debtorErrors).toEqual(["Ce code client appartient déjà au débiteur Garage Durand : corrigez le code client."]);
+
+    // SIREN seul (sans code client) : proposé, donc à confirmer.
+    const sirenOnly = entry(mandant.id, company({ name: "Autre", siren: "552100554", clientRef: "" }), [invoice()]);
+    const p4 = await previewDossierEntry(actor.organizationId, sirenOnly, NOW);
+    expect(p4.debtorProposals.map((p) => p.rule)).toEqual(["SIREN"]);
+    expect(p4.debtorErrors).toEqual(["Ce SIREN appartient déjà au débiteur Garage Durand : confirmez-le ou corrigez le SIREN."]);
     expect((await commitWithBase(actor, steal, p3.fingerprint, NOW)).status).toBe("INVALID");
 
     // Le débiteur confirmé lui-même ne se signale pas.
     const self = entry(mandant.id, { ...known, existingDebtorId: knownId }, [invoice()]);
     expect((await previewDossierEntry(actor.organizationId, self, NOW)).debtorErrors).toEqual([]);
     expect(await db.debtor.count({ where: { mandantId: mandant.id } })).toBe(2);
+  });
+
+  it("enregistre le pays du débiteur en majuscules", async () => {
+    const { actor, mandant } = await setup();
+    const r = await okResult(actor, entry(mandant.id, company({
+      address: { addressLine1: "1 rue Neuve", addressLine2: null, postalCode: "1000", city: "Bruxelles", country: " be " },
+    }), [invoice()]));
+    expect((await db.debtor.findUniqueOrThrow({ where: { id: await debtorIdOf(r.dossiers[0].dossierId) } })).country).toBe("BE");
   });
 
   it("propose par code client un débiteur enregistré avec un autre type", async () => {

@@ -1,7 +1,7 @@
 // Schéma de saisie partagé client / serveur (spec sprint 2A). Pur : sans db ni server-only.
 import { z } from "zod";
 import { checkComponent } from "./claims";
-import { normalizeRefKey, parseAmountCents, parseDateOnly } from "./normalize";
+import { normalizeRefKey, parseAmountCents, parseDateOnly, todayInParis } from "./normalize";
 import type { DebtorType } from "./types";
 
 const DateOnlyString = z.string().refine((s) => parseDateOnly(s) !== null, "Date invalide (format AAAA-MM-JJ).");
@@ -83,14 +83,14 @@ export type ClaimEntry = z.infer<typeof ClaimEntrySchema>;
 export type DebtorEntry = z.infer<typeof DebtorEntrySchema>;
 export type DossierEntryInput = z.infer<typeof DossierEntrySchema>;
 
-/** Messages bloquants d'une créance saisie ; `today` est comparé au jour près (minuit UTC). */
+/** Messages bloquants d'une créance saisie ; `today` (instant) est ramené au jour de Paris, comparé au jour près. */
 export function validateClaimEntry(claim: ClaimEntry, debtorType: DebtorType, today: Date): string[] {
   const out: string[] = [];
   if (normalizeRefKey(claim.invoiceRef) === null) out.push("Le numéro de facture est obligatoire.");
 
   const origin = parseDateOnly(claim.originDate);
   const entrusted = parseDateOnly(claim.entrustedAt);
-  const day = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+  const day = parseDateOnly(todayInParis(today))!.getTime();
   if (origin && origin.getTime() > day) out.push("La date d'exigibilité ne peut pas être dans le futur.");
   if (entrusted && entrusted.getTime() > day) out.push("La date de prise en charge ne peut pas être dans le futur.");
   if (origin && entrusted && entrusted.getTime() < origin.getTime())

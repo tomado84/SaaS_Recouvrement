@@ -31,6 +31,14 @@ describe("validateClaimEntry", () => {
     expect(validateClaimEntry(claim({ lines: [{ component: "FIXED_INDEMNITY", amount: "40" }] }), "CONSUMER", TODAY).length).toBe(1));
 });
 
+describe("validateClaimEntry : « aujourd'hui » est le jour de Paris", () => {
+  it("à 00:30 à Paris (23:30 UTC la veille), une date du jour n'est pas dans le futur", () => {
+    const now = new Date("2026-11-28T23:30:00Z");
+    expect(validateClaimEntry(claim({ originDate: "2026-11-29", entrustedAt: "2026-11-29" }), "COMPANY", now)).toEqual([]);
+    expect(validateClaimEntry(claim({ originDate: "2026-11-30", entrustedAt: "2026-11-30" }), "COMPANY", now).join()).toMatch(/futur/);
+  });
+});
+
 describe("validateEntryInvoices", () => {
   it("doublon dans la saisie : erreur sur la seconde", () => {
     const r = validateEntryInvoices(entry([claim({ invoiceRef: "F-1" }), claim({ invoiceRef: " f-1 " })]), TODAY);

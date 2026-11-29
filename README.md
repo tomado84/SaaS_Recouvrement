@@ -77,7 +77,7 @@ Règle de regroupement : **un dossier par débiteur et par mandant**.
 - Nouveau dossier si le dossier existant est clôturé, en procédure judiciaire ou collective (avec alerte), si la convention applicable diffère, ou si la convention impose un dossier par facture. Jamais de regroupement entre deux mandants.
 - Une même facture (même numéro, même mandant) n'existe qu'une fois, même dans un dossier clôturé.
 
-Chaque dossier est classé **Prêt** ou **Incomplet** et la fiche liste les motifs (adresse du mandant manquante, convention non valide à la date de prise en charge, aucun moyen de contact, créance prescrite ou avec une composante interdite, etc.). Le statut est recalculé à chaque modification.
+Chaque dossier est classé **Prêt** ou **Incomplet** et la fiche liste les motifs (adresse du mandant manquante, convention non valide à la date de prise en charge, aucun moyen de contact, créance prescrite ou avec une composante interdite, etc.). Seuls les dossiers **Importé**, **Incomplet** et **Prêt** changent de statut automatiquement à chaque modification ; au-delà (dossier en relance, suspendu…), les motifs s'affichent en avertissement sur la fiche sans changer le statut. « Prêt » et l'entrée en relance (« Amiable » depuis Prêt ou Suspendu) restent refusés tant qu'il reste des motifs.
 
 Une fois le dossier en relance (à partir de `AMICABLE`) : les coordonnées du débiteur restent modifiables, les montants d'une créance peuvent seulement diminuer (une hausse = nouvelle créance), aucune créance ne se supprime, et le type et le SIREN du débiteur sont verrouillés. Avant, tout est modifiable.
 

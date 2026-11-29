@@ -1,11 +1,11 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { addNote, transitionDossier } from "@/app/actions/dossiers";
+import { addNote } from "@/app/actions/dossiers";
 import { StatusBadge } from "@/components/status-badge";
 import { editPolicy, requiresCompleteness } from "@/lib/domain/completeness";
 import { APPROVAL_REQUIRED, STATUS_LABELS, allowedTransitions, type DossierStatus } from "@/lib/domain/dossier-status";
 import { formatEUR } from "@/lib/domain/money";
-import { formatDateOnly } from "@/lib/domain/normalize";
+import { formatDateOnly, todayInParis } from "@/lib/domain/normalize";
 import { loadCompleteness } from "@/lib/server/dossiers/sync";
 import { entryOutcome, eventActorNames, getDossier } from "@/lib/server/queries";
 import { requireOrg } from "@/lib/server/tenant";
@@ -13,6 +13,7 @@ import { actorLabel, alertLabel, eventLabel } from "../labels";
 import { COMPONENT_LABELS } from "../nouveau/entry-draft";
 import { AddClaim, ClaimItem } from "./claim-editor";
 import { CompletenessCard } from "./completeness-card";
+import { TransitionButtons } from "./transition-buttons";
 
 const toIsoDay = (d: Date) => d.toISOString().slice(0, 10);
 
@@ -49,7 +50,7 @@ export default async function DossierPage({ params, searchParams }: PageProps<"/
     addClaim: editable ? `${base}?ajout=1#creances` : null,
   };
   const newDossierHref = `/app/${slug}/dossiers/nouveau?mandant=${d.mandantId}&debiteur=${d.debtorId}`;
-  const today = toIsoDay(new Date()); // jour UTC, comme le contrôle serveur des dates futures
+  const today = todayInParis(); // jour de Paris, comme le contrôle serveur des dates futures
 
   return (
     <div className="space-y-6">
@@ -120,16 +121,7 @@ export default async function DossierPage({ params, searchParams }: PageProps<"/
               {heldBack.map((t) => `« ${STATUS_LABELS[t]} »`).join(" et ")} {heldBack.length > 1 ? "seront possibles" : "sera possible"} une fois les motifs de complétude corrigés.
             </p>
           )}
-          <div className="flex flex-wrap gap-2">
-            {transitions.map((t) => (
-              <form key={t} action={transitionDossier}>
-                <input type="hidden" name="orgSlug" value={slug} />
-                <input type="hidden" name="dossierId" value={d.id} />
-                <input type="hidden" name="to" value={t} />
-                <button className={APPROVAL_REQUIRED.includes(t) ? "btn" : "btn-secondary"}>{STATUS_LABELS[t]}</button>
-              </form>
-            ))}
-          </div>
+          {transitions.length > 0 && <TransitionButtons orgSlug={slug} dossierId={d.id} transitions={transitions} />}
           <p className="mt-3 text-xs text-slate-400">Mise en demeure, judiciaire et irrécouvrable : réservé aux responsables.</p>
         </div>
       </div>

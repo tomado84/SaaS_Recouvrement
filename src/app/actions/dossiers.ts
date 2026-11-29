@@ -14,7 +14,10 @@ const TransitionSchema = z.object({
   reason: z.string().max(500).optional(),
 });
 
-export async function transitionDossier(formData: FormData) {
+/** État affiché sous les boutons de transition de la fiche (refus du service). */
+export type TransitionState = { error?: string } | undefined;
+
+export async function transitionDossier(_prev: TransitionState, formData: FormData): Promise<TransitionState> {
   const input = TransitionSchema.parse(Object.fromEntries(formData));
   const ctx = await requireOrg(input.orgSlug);
   ctx.assert("dossier.write");
@@ -26,9 +29,12 @@ export async function transitionDossier(formData: FormData) {
   const from = dossier.status as DossierStatus;
   // Transition permise et, pour Prêt, dossier complet : vérifiés par le service sous verrou.
   const result = await transitionDossierStatus({ organizationId: ctx.org.id, userId: ctx.user.id }, dossier.id, to, input.reason ?? null);
-  if (result.status === "REFUSED") throw new Error(result.message);
-  await audit(ctx, "dossier.transition", { dossierId: dossier.id, from, to });
+  // Un refus (transition impossible, dossier incomplet) s'affiche sur la fiche ; il peut avoir fait
+  // repasser un « Prêt » périmé en Incomplet : la fiche est donc rafraîchie dans tous les cas.
   revalidatePath(`/app/${input.orgSlug}/dossiers/${dossier.id}`);
+  if (result.status === "REFUSED") return { error: result.message };
+  await audit(ctx, "dossier.transition", { dossierId: dossier.id, from, to });
+  return undefined;
 }
 
 const NoteSchema = z.object({ orgSlug: z.string(), dossierId: z.string(), note: z.string().trim().min(1).max(2000) });

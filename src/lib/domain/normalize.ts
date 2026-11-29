@@ -46,6 +46,9 @@ export function addressKey(a: PostalAddress): string | null {
   return `${normalizeName(a.addressLine1!)}|${a.postalCode!.trim()}`;
 }
 
+/** Plus grand montant enregistrable : les centimes sont un entier 32 bits signé en base. */
+export const MAX_AMOUNT_CENTS = 2_147_483_647;
+
 export type AmountParseResult = { ok: true; cents: number } | { ok: false; reason: string };
 
 // Partie entière : chiffres seuls, ou groupes de 3 séparés par espace (normal, insécable, fine insécable).
@@ -57,7 +60,7 @@ export function parseAmountCents(input: string): AmountParseResult {
   const euros = Number(m[1].replace(/[   ]/g, ""));
   const cents = Number((m[2] ?? "").padEnd(2, "0"));
   const total = euros * 100 + cents;
-  if (!Number.isSafeInteger(total)) return { ok: false, reason: "Montant trop élevé." };
+  if (!Number.isSafeInteger(total) || total > MAX_AMOUNT_CENTS) return { ok: false, reason: "Montant trop élevé." };
   return { ok: true, cents: total };
 }
 
@@ -68,6 +71,16 @@ export function parseDateOnly(input: string): Date | null {
   const date = new Date(Date.UTC(y, mo - 1, d));
   if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d) return null;
   return date;
+}
+
+/**
+ * « Aujourd'hui » pour l'agence : jour calendaire à Paris (AAAA-MM-JJ), quelle que soit l'horloge
+ * du serveur. Sert aux valeurs par défaut et au contrôle des dates futures ; les dates restent
+ * stockées à minuit UTC (parseDateOnly).
+ */
+export function todayInParis(now: Date = new Date()): string {
+  // en-CA formate en AAAA-MM-JJ.
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Paris", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
 }
 
 export function formatDateOnly(d: Date): string {

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { debtorBaseOf } from "@/lib/domain/dossier-entry-schema";
-import { formatDateOnly } from "@/lib/domain/normalize";
+import { formatDateOnly, todayInParis } from "@/lib/domain/normalize";
 import { db } from "@/lib/server/db";
 import { listMandants } from "@/lib/server/queries";
 import { requireOrg } from "@/lib/server/tenant";
@@ -36,8 +36,8 @@ export default async function NouveauDossierPage({ params, searchParams }: PageP
       oneDossierPerClaim: c.oneDossierPerClaim,
     })),
   }));
-  // « Aujourd'hui » au jour UTC, comme le contrôle serveur des dates futures.
-  const today = new Date().toISOString().slice(0, 10);
+  // « Aujourd'hui » au jour de Paris, comme le contrôle serveur des dates futures.
+  const today = todayInParis();
 
   // Préremplissage (« Créer un nouveau dossier » depuis une fiche) : mandant et débiteur de l'agence uniquement.
   let initialDraft: EntryDraft | undefined;

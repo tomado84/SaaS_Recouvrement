@@ -32,7 +32,8 @@ export async function getDossier(organizationId: string, id: string) {
       convention: true,
       // Lignes dans l'ordre des identifiants : la modification en relance les rapproche par position.
       claims: { include: { lines: { orderBy: { id: "asc" } } }, orderBy: [{ originDate: "asc" }, { id: "asc" }] },
-      events: { orderBy: { createdAt: "desc" }, take: 50 },
+      // Départage par id : plusieurs événements d'une même écriture peuvent partager leur horodatage.
+      events: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 50 },
       promises: true,
       disputes: true,
     },

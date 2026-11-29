@@ -95,7 +95,7 @@ export function debtorFields(d: Omit<DebtorEntry, "existingDebtorId">): DebtorFi
     addressLine2: trimOrNull(d.address.addressLine2),
     postalCode: trimOrNull(d.address.postalCode),
     city: trimOrNull(d.address.city),
-    country: trimOrNull(d.address.country) ?? "FR",
+    country: (trimOrNull(d.address.country) ?? "FR").toUpperCase(),
   };
 }
 
@@ -199,9 +199,9 @@ async function computePreview(client: Tx, organizationId: string, input: Dossier
     ? await client.dossier.findMany({ where: { organizationId, mandantId, debtorId: existing.id }, select: DOSSIER_SELECT, orderBy: DOSSIER_ORDER })
     : [];
 
-  const debtorErrors = await checkDebtor(client, organizationId, mandantId, fields, existing, dossiers);
-  // Débiteur proposé ni confirmé (existingDebtorId) ni refusé : bloquant, sinon doublon silencieux.
   const declined = input.declinedDebtorIds ?? [];
+  const debtorErrors = await checkDebtor(client, organizationId, mandantId, fields, existing, dossiers, declined);
+  // Débiteur proposé ni confirmé (existingDebtorId) ni refusé : bloquant, sinon doublon silencieux.
   const unanswered = debtorProposals.filter((p) => !declined.includes(p.debtorId));
   if (unanswered.length > 0 && debtorErrors.length === 0)
     debtorErrors.push(
@@ -256,6 +256,8 @@ async function computePreview(client: Tx, organizationId: string, input: Dossier
 /**
  * Erreurs bloquantes sur le débiteur : code client ou SIREN déjà porté par un autre débiteur du
  * mandant (unicité en base), type ou SIREN modifiés alors qu'un dossier ouvert est en relance (§9).
+ * « Confirmez-le » n'est suggéré que si ce débiteur est effectivement proposé (saisie sans débiteur
+ * retenu, proposition non refusée) ; `declined` : propositions refusées.
  */
 export async function checkDebtor(
   client: Tx,
@@ -264,6 +266,7 @@ export async function checkDebtor(
   fields: DebtorFields,
   existing: PreviewContext["existing"],
   dossiers: DossierRow[],
+  declined: string[] = [],
 ): Promise<string[]> {
   const errors: string[] = [];
   const unique = [
@@ -273,13 +276,24 @@ export async function checkDebtor(
   if (unique.length > 0) {
     const others = await client.debtor.findMany({
       where: { organizationId, mandantId, OR: unique, ...(existing && { id: { not: existing.id } }) },
-      select: { name: true, clientRefKey: true, siren: true },
+      select: { id: true, name: true, clientRef: true, clientRefKey: true, siren: true },
       orderBy: { id: "asc" },
     });
+    // Mêmes règles que matchDebtor : le code client prime, le SIREN ne propose qu'en son absence.
+    const proposed = (id: string) => existing === null && !declined.includes(id);
     const byRef = others.find((o) => fields.clientRefKey !== null && o.clientRefKey === fields.clientRefKey);
-    if (byRef) errors.push(`Ce code client appartient déjà au débiteur ${byRef.name} : confirmez-le ou corrigez le code.`);
+    if (byRef)
+      errors.push(proposed(byRef.id)
+        ? `Ce code client appartient déjà au débiteur ${byRef.name} : confirmez-le ou corrigez le code.`
+        : `Ce code client appartient déjà au débiteur ${byRef.name} : corrigez le code client.`);
     const bySiren = others.find((o) => fields.siren !== null && o.siren === fields.siren);
-    if (bySiren) errors.push(`Ce SIREN appartient déjà au débiteur ${bySiren.name} : confirmez-le ou corrigez le SIREN.`);
+    if (bySiren) {
+      if (proposed(bySiren.id) && fields.clientRefKey === null)
+        errors.push(`Ce SIREN appartient déjà au débiteur ${bySiren.name} : confirmez-le ou corrigez le SIREN.`);
+      else if (bySiren.clientRef !== null)
+        errors.push(`Ce SIREN appartient déjà au débiteur ${bySiren.name} : corrigez le SIREN ou retrouvez ce débiteur par son code client (${bySiren.clientRef}).`);
+      else errors.push(`Ce SIREN appartient déjà au débiteur ${bySiren.name} : corrigez le SIREN.`);
+    }
   }
   if (existing) {
     const engaged = dossiers.find((d) => editPolicy(d.status) === "LIMITED");

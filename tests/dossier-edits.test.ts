@@ -335,6 +335,17 @@ describe.skipIf(!hasDb)("modification des dossiers", () => {
     const { debtorId } = await createDossier(actor, mandant.id, b);
     const r = await updateDebtor(actor, debtorId, { ...b, clientRef: a.clientRef }, NOW);
     expect(r.status).toBe("REFUSED");
+    // Modification : rien à « confirmer », message adapté.
+    if (r.status === "REFUSED") expect(r.message).toBe("Ce code client appartient déjà au débiteur Boulangerie Martin : corrigez le code client.");
+
+    const s = await updateDebtor(actor, debtorId, { ...b, siren: "552100554" }, NOW);
+    expect(s.status).toBe("OK");
+    const c = company({ siren: "552100554" });
+    const third = await createDossier(actor, mandant.id, { ...c, siren: "" });
+    const t = await updateDebtor(actor, third.debtorId, c, NOW);
+    expect(t.status === "REFUSED" && t.message).toBe(
+      `Ce SIREN appartient déjà au débiteur Boulangerie Martin : corrigez le SIREN ou retrouvez ce débiteur par son code client (${b.clientRef}).`,
+    );
   });
 
   it("changer un débiteur en particulier rend l'indemnité 40 € motif d'incomplétude sans supprimer la ligne", async () => {
