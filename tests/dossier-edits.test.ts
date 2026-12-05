@@ -547,6 +547,17 @@ describe.skipIf(!hasDb)("modification des dossiers", () => {
     expect((await db.dossier.findUniqueOrThrow({ where: { id: dossierId } })).engagedAt).toEqual(NOW);
   });
 
+  it("Suspendu avant toute relance : tout reste modifiable (§9), type et SIREN compris", async () => {
+    const { actor, mandant } = await setup();
+    const inv = invoice();
+    const { dossierId, claimId, debtorId } = await createDossier(actor, mandant.id, company({ siren: "552100554" }), [inv]);
+    expect(await transitionDossierStatus(actor, dossierId, "ON_HOLD", null, NOW)).toEqual({ status: "OK" });
+    expect(await updateClaim(actor, claimId, { ...inv, lines: [{ component: "PRINCIPAL", amount: "1 200" }] }, NOW)).toEqual({ status: "OK" });
+    expect(await updateDebtor(actor, debtorId, company({ siren: "732829320" }), NOW)).toEqual({ status: "OK" });
+    expect(await deleteClaim(actor, claimId, NOW)).toEqual({ status: "OK" });
+    expect(await statusOf(dossierId)).toBe("ON_HOLD");
+  });
+
   it("un dossier engagé revenu « Prêt » par un autre chemin reste en modification limitée", async () => {
     const { actor, mandant } = await setup();
     const inv = invoice();

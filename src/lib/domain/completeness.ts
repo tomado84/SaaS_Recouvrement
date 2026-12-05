@@ -107,9 +107,13 @@ export function isEngaged(d: { status: DossierStatus; engagedAt: Date | null }):
   return d.engagedAt !== null || !["IMPORTED", "INCOMPLETE", "READY", "ON_HOLD"].includes(d.status);
 }
 
-/** `engaged` (isEngaged) : un dossier engagé reste LIMITED même revenu dans un statut d'avant relance. */
+/**
+ * §9 : tout est modifiable avant la relance. Un dossier suspendu (ON_HOLD) qui n'a jamais été en
+ * relance l'est donc aussi ; `engaged` (isEngaged) : un dossier engagé reste LIMITED, même revenu
+ * dans un statut d'avant relance.
+ */
 export function editPolicy(status: DossierStatus, engaged: boolean): EditPolicy {
   if (isClosed(status)) return "READ_ONLY";
-  if (!engaged && (status === "IMPORTED" || status === "INCOMPLETE" || status === "READY")) return "FULL";
-  return "LIMITED";
+  const beforeEngagement = status === "IMPORTED" || status === "INCOMPLETE" || status === "READY" || status === "ON_HOLD";
+  return !engaged && beforeEngagement ? "FULL" : "LIMITED";
 }

@@ -101,7 +101,8 @@ describe("editPolicy", () => {
     expect(editPolicy("READY", false)).toBe("FULL");
     expect(editPolicy("IMPORTED", false)).toBe("FULL");
     expect(editPolicy("AMICABLE", false)).toBe("LIMITED");
-    expect(editPolicy("ON_HOLD", false)).toBe("LIMITED");
+    expect(editPolicy("ON_HOLD", false)).toBe("FULL"); // suspendu avant toute relance (§9)
+    expect(editPolicy("ON_HOLD", true)).toBe("LIMITED");
     expect(editPolicy("CLOSED_PAID", false)).toBe("READ_ONLY");
   });
   it("un dossier déjà engagé en relance reste LIMITED, même revenu en Prêt", () => {
