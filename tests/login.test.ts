@@ -10,6 +10,7 @@ import {
   beginEnrollment,
   checkCredentials,
   confirmEnrollment,
+  MFA_ALREADY_VERIFIED,
   regenerateBackupCodes,
   verifySecondFactor,
 } from "@/lib/server/auth/login";
@@ -152,9 +153,70 @@ describe.skipIf(!hasDb)("connexion en deux étapes", () => {
         await db.rateLimit.deleteMany({ where: { key } });
       }
     });
+
+    it("une IP déjà bloquée n'entame pas le compteur de l'email visé (clé IP vérifiée d'abord)", async () => {
+      const { user, password } = await createTestUser();
+      const meta = freshMeta();
+      const [limit, window] = LIMITS.loginIp;
+      for (let i = 0; i < limit; i++) await hitRateLimit(`login:ip:${meta.ip}`, limit, window);
+      for (let i = 0; i < 6; i++) expect((await checkCredentials(user.email, "mauvais-mot-de-passe", meta)).ok).toBe(false);
+      expect(await db.rateLimit.findUnique({ where: { key: `login:email:${user.email}` } })).toBeNull();
+      // Depuis une autre IP, le titulaire se connecte normalement.
+      expect((await checkCredentials(user.email, password, freshMeta())).ok).toBe(true);
+    });
+
+    it("IP inconnue : pas de clé IP, la limite par email s'applique", async () => {
+      const { user, password } = await createTestUser();
+      const noIp = { userAgent: "vitest" };
+      expect(await checkCredentials(user.email, password, noIp)).toMatchObject({ ok: true });
+      for (let i = 0; i < 5; i++) await checkCredentials(user.email, "mauvais-mot-de-passe", noIp);
+      const blocked = await checkCredentials(user.email, password, noIp);
+      expect(blocked.ok).toBe(false);
+      if (!blocked.ok) expect(blocked.error).toContain("Trop de tentatives");
+      expect(await db.rateLimit.count({ where: { key: { startsWith: "login:ip:undefined" } } })).toBe(0);
+      const rows = await db.securityEvent.findMany({ where: { userId: user.id } });
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.every((r) => r.ip === null)).toBe(true);
+    });
   });
 
   describe("verifySecondFactor", () => {
+    it("refuse une session déjà validée, sans consommer d'essai ni de code de secours", async () => {
+      const { user, totpSecret } = await createTestUser({ withTotp: true });
+      const [backup] = await regenerateBackupCodes(user.id);
+      const s = await createSessionRecord(user.id, {});
+      await db.session.update({ where: { id: s.sessionId }, data: { mfaVerifiedAt: new Date() } });
+      for (const code of [currentTotp(totpSecret!), backup]) {
+        expect(await verifySecondFactor(s.sessionId, user.id, code, freshMeta())).toEqual({
+          ok: false,
+          error: MFA_ALREADY_VERIFIED,
+          sessionRevoked: false,
+        });
+      }
+      expect((await db.session.findUniqueOrThrow({ where: { id: s.sessionId } })).mfaAttempts).toBe(0);
+      expect(await db.backupCode.count({ where: { userId: user.id, usedAt: { not: null } } })).toBe(0);
+      expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).totpLastStep).toBeNull();
+      expect(await db.rateLimit.findUnique({ where: { key: `mfa:user:${user.id}` } })).toBeNull();
+    });
+
+    it("utilisateur désactivé : code refusé même bon, aucun essai consommé", async () => {
+      const { user, totpSecret } = await createTestUser({ withTotp: true });
+      const s = await createSessionRecord(user.id, {});
+      await db.user.update({ where: { id: user.id }, data: { disabledAt: new Date() } });
+      const r = await verifySecondFactor(s.sessionId, user.id, currentTotp(totpSecret!), freshMeta());
+      expect(r).toMatchObject({ ok: false });
+      expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).totpLastStep).toBeNull();
+      expect(await events(user.id, "MFA_SUCCESS")).toBe(0);
+    });
+
+    it("IP inconnue : le code est vérifié normalement, événement sans IP", async () => {
+      const { user, totpSecret } = await createTestUser({ withTotp: true });
+      const s = await createSessionRecord(user.id, {});
+      expect(await verifySecondFactor(s.sessionId, user.id, currentTotp(totpSecret!), {})).toEqual({ ok: true });
+      const ev = await db.securityEvent.findFirstOrThrow({ where: { userId: user.id, type: "MFA_SUCCESS" } });
+      expect(ev.ip).toBeNull();
+    });
+
     it("code TOTP courant accepté ; le même code rejoué est refusé", async () => {
       const { user, totpSecret } = await createTestUser({ withTotp: true });
       const code = currentTotp(totpSecret!);

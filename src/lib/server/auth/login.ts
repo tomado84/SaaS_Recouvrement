@@ -17,6 +17,7 @@ export const LOGIN_ERROR = "Email ou mot de passe invalide.";
 const TOO_MANY = " Trop de tentatives, réessayez dans quelques minutes.";
 const MFA_ERROR = "Code invalide.";
 const MFA_LOCKED = `${MFA_ERROR}${TOO_MANY}`;
+export const MFA_ALREADY_VERIFIED = "La double authentification est déjà validée pour cette session.";
 const MFA_SESSION_REVOKED = "Trop de codes erronés : la session a été fermée. Reconnectez-vous.";
 export const MFA_MAX_ATTEMPTS_PER_SESSION = 5;
 
@@ -43,9 +44,10 @@ export async function checkCredentials(
 
   // Réservation AVANT la vérification : chaque tentative est comptée de façon atomique, si bien que
   // des requêtes parallèles ne peuvent pas dépasser la limite (pas de « vérifier puis agir »).
-  const byEmail = await hitRateLimit(emailKey, emailLimit, emailWindow);
+  // La clé IP passe en premier : une IP déjà bloquée n'entame pas le compteur de l'email visé.
   const byIp = ipKey ? await hitRateLimit(ipKey, ipLimit, ipWindow) : { allowed: true };
-  if (!byEmail.allowed || !byIp.allowed) {
+  const byEmail = byIp.allowed ? await hitRateLimit(emailKey, emailLimit, emailWindow) : { allowed: false };
+  if (!byIp.allowed || !byEmail.allowed) {
     await logSecurityEvent("RATE_LIMITED", { userId: user?.id, meta, metadata: { action: "login" } });
     return { ok: false, error: `${LOGIN_ERROR}${TOO_MANY}` };
   }
@@ -87,6 +89,8 @@ export async function verifySecondFactor(
   const now = new Date();
   const session = await db.session.findUnique({ where: { id: sessionId } });
   if (!session || session.userId !== userId) return { ok: false, error: MFA_ERROR, sessionRevoked: false };
+  // Session déjà validée : aucun essai ne doit être consommé ni aucun code de secours dépensé.
+  if (session.mfaVerifiedAt) return { ok: false, error: MFA_ALREADY_VERIFIED, sessionRevoked: false };
   if (session.revokedAt || now.getTime() >= session.expiresAt.getTime()) {
     return { ok: false, error: MFA_SESSION_REVOKED, sessionRevoked: true };
   }
