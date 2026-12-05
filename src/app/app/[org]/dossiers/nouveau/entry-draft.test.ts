@@ -22,10 +22,12 @@ function filledDraft(): EntryDraft {
 
 describe("draftToInput", () => {
   it("pays du débiteur : code ISO à 2 lettres", () => {
-    const d = entryReducer(filledDraft(), { type: "setDebtor", patch: { country: "France" } });
-    const res = draftToInput(d);
-    expect(res.ok).toBe(false);
-    if (!res.ok) expect(res.fieldErrors["debtor.address.country"]).toMatch(/2 lettres/);
+    for (const country of ["France", "F1", "12"]) {
+      const d = entryReducer(filledDraft(), { type: "setDebtor", patch: { country } });
+      const res = draftToInput(d);
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.fieldErrors["debtor.address.country"]).toMatch(/2 lettres/);
+    }
   });
 
   it("refuse un brouillon vide avec des erreurs sur le mandant, le nom et le numéro de facture", () => {

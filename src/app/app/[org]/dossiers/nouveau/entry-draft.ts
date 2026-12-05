@@ -7,6 +7,7 @@ import {
   COUNTRY_MESSAGE,
   debtorBaseOf,
   DossierEntrySchema,
+  isCountryCode,
   type ClaimEntry,
   type DebtorBase,
   type DebtorEntry,
@@ -218,7 +219,7 @@ function debtorErrors(draft: EntryDraft, errors: Record<string, string>) {
     errors["debtor.siren"] = "Le SIREN comporte 9 chiffres.";
   const badEmail = splitList(d.emails).find((e) => !EmailSchema.safeParse(e).success);
   if (badEmail !== undefined) errors["debtor.emails"] = `Email invalide : ${badEmail}`;
-  if (d.country.trim() !== "" && d.country.trim().length !== 2) errors["debtor.address.country"] = COUNTRY_MESSAGE;
+  if (d.country.trim() !== "" && !isCountryCode(d.country)) errors["debtor.address.country"] = COUNTRY_MESSAGE;
 }
 
 function invoicesErrors(draft: EntryDraft, errors: Record<string, string>) {

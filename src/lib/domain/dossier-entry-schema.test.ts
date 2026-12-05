@@ -86,6 +86,8 @@ describe("DossierEntrySchema", () => {
     expect(be.success && be.data.debtor.address.country).toBe("BE");
     expect(withCountry("France").success).toBe(false);
     expect(withCountry("F").success).toBe(false);
+    expect(withCountry("12").success).toBe(false);
+    expect(withCountry("F1").success).toBe(false);
   });
   it("refuse 0 facture, SIREN invalide, date mal formée", () => {
     expect(DossierEntrySchema.safeParse(entry([])).success).toBe(false);
