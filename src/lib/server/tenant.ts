@@ -35,6 +35,19 @@ export async function requireOrg(slug: string) {
 
 export type TenantContext = Awaited<ReturnType<typeof requireOrg>>;
 
+/**
+ * Agence d'arrivée sur `/app` : la première (par nom puis slug, ordre stable) parmi celles, non
+ * supprimées, dont l'utilisateur est membre ; null s'il n'en a aucune.
+ */
+export async function defaultOrgSlug(userId: string): Promise<string | null> {
+  const membership = await db.membership.findFirst({
+    where: { userId, organization: { deletedAt: null } },
+    orderBy: [{ organization: { name: "asc" } }, { organization: { slug: "asc" } }],
+    select: { organization: { select: { slug: true } } },
+  });
+  return membership?.organization.slug ?? null;
+}
+
 export async function audit(ctx: TenantContext, action: string, metadata?: Record<string, unknown>) {
   await db.auditLog.create({
     data: { organizationId: ctx.org.id, userId: ctx.user.id, action, metadata: metadata as object | undefined },
