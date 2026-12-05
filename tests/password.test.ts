@@ -13,6 +13,7 @@ import {
   RESET_INVALID,
   RESET_TTL_MS,
   resetPassword,
+  SAME_PASSWORD,
 } from "@/lib/server/auth/password";
 import { cleanupTestData, createTestUser } from "./helpers/factories";
 
@@ -325,6 +326,22 @@ describe.skipIf(!hasDb)("mot de passe oublié et changement de mot de passe", ()
       await changePassword(b.user.id, sb.sessionId, "mauvais", NEW_PASSWORD);
       expect(await changePassword(b.user.id, sb.sessionId, b.password, NEW_PASSWORD)).toEqual({ ok: true });
       expect(await db.rateLimit.count({ where: { key: `pwchange:user:${b.user.id}` } })).toBe(0);
+    });
+  });
+
+  describe("changePassword : compteur remis à zéro dès le mot de passe actuel vérifié", () => {
+    it("bon mot de passe actuel puis 6 nouveaux mots de passe refusés : pas de blocage, le 7e essai valide passe", async () => {
+      const { user, password } = await createTestUser();
+      const s = await createSessionRecord(user.id, freshMeta());
+      const [limit] = LIMITS.loginEmail;
+      for (let i = 0; i <= limit; i++) {
+        const r = await changePassword(user.id, s.sessionId, password, "court");
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error).toContain("au moins 12");
+      }
+      expect(await changePassword(user.id, s.sessionId, password, password)).toEqual({ ok: false, error: SAME_PASSWORD });
+      expect(await db.rateLimit.count({ where: { key: `pwchange:user:${user.id}` } })).toBe(0);
+      expect(await changePassword(user.id, s.sessionId, password, NEW_PASSWORD)).toEqual({ ok: true });
     });
   });
 
