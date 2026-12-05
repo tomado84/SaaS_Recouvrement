@@ -180,6 +180,17 @@ describe.skipIf(!hasDb)("modification des dossiers", () => {
     });
   }
 
+  it("ajout sur un dossier TO_JUDICIAL d'une facture déjà confiée : motif « déjà confiée », pas « nouveau dossier »", async () => {
+    const { actor, mandant } = await setup();
+    const inv = invoice();
+    const first = await createDossier(actor, mandant.id, company(), [inv]);
+    const { dossierId } = await createDossier(actor, mandant.id);
+    await setStatus(dossierId, "TO_JUDICIAL");
+    const r = await addClaim(actor, dossierId, inv, NOW);
+    expect(r).toMatchObject({ status: "REFUSED", existingDossierId: first.dossierId });
+    if (r.status === "REFUSED") expect(r.newDossier).toBeUndefined();
+  });
+
   it("ajout : refus quand la convention impose un dossier par facture", async () => {
     const { actor, mandant } = await setup({ oneDossierPerClaim: true });
     const { dossierId } = await createDossier(actor, mandant.id);

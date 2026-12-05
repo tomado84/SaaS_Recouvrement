@@ -150,6 +150,9 @@ export async function addClaim(actor: EntryActor, dossierId: string, claim: Clai
     const errors = validateClaimEntry(claim, debtorType, now);
     if (errors.length > 0) return refused(errors.join(" "));
     const entrustedAt = parseDateOnly(claim.entrustedAt)!;
+    // Facture déjà confiée : ce motif prime (lien vers le dossier existant), avant tout regroupement.
+    const duplicate = await entrustedRefusal(tx, organizationId, mandantId, invoiceKey!);
+    if (duplicate) return duplicate;
 
     const convention = await tx.convention.findFirstOrThrow({
       where: { id: dossier.conventionId, organizationId },
@@ -179,9 +182,6 @@ export async function addClaim(actor: EntryActor, dossierId: string, claim: Clai
         : `Un dossier « ${STATUS_LABELS[dossier.status]} » ne reçoit plus de nouvelle créance`;
       return toNewDossier(why, procedure.map((code) => ` ${ALERT_LABELS[code]}`).join(""));
     }
-
-    const duplicate = await entrustedRefusal(tx, organizationId, mandantId, invoiceKey!);
-    if (duplicate) return duplicate;
 
     const invoiceRef = claim.invoiceRef.trim();
     const created = await tx.claim.create({
