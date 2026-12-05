@@ -30,6 +30,7 @@ export function EnrollForm({ enrollment }: { enrollment: PendingEnrollment | nul
           Voici vos 10 codes de secours. Chacun ne sert qu&apos;une fois, si vous n&apos;avez plus accès à votre application
           d&apos;authentification. Notez-les et rangez-les en lieu sûr : ils ne seront plus affichés.
         </p>
+        {state?.warning && <p className="mb-4 rounded bg-amber-50 p-3 text-sm text-amber-800">{state.warning}</p>}
         <ul className="mb-6 grid grid-cols-2 gap-2 rounded-md bg-slate-50 p-4 font-mono text-sm">
           {codes.map((c) => (
             <li key={c}>{c}</li>

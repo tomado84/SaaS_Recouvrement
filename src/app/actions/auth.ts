@@ -11,6 +11,10 @@ import { completeMfa, endSession, getClientMeta, readSession, startSession } fro
 const LoginSchema = z.object({ email: z.string().min(1).max(320), password: z.string().min(1).max(1024) });
 const CodeSchema = z.string().trim().min(1).max(64);
 
+const SESSION_NOT_RENEWED = "Votre session a expiré ou a déjà été validée. Rechargez la page ou reconnectez-vous.";
+const ENROLL_SESSION_NOT_RENEWED =
+  "Votre session n'a pas pu être renouvelée : un code de votre application vous sera demandé pour continuer.";
+
 export type LoginState = { error?: string } | undefined;
 
 export async function login(_prev: LoginState, formData: FormData): Promise<LoginState> {
@@ -45,12 +49,19 @@ export async function submitMfa(_prev: MfaState, formData: FormData): Promise<Mf
     }
     return { error: result.error };
   }
-  await completeMfa(session.sessionId);
+  try {
+    await completeMfa(session.sessionId);
+  } catch (err) {
+    // Session devenue invalide entre la vérification et le renouvellement (deux soumissions
+    // simultanées, expiration) : message plutôt qu'une erreur 500.
+    console.error("[auth] échec du renouvellement de session après la 2FA", err);
+    return { error: SESSION_NOT_RENEWED };
+  }
   redirect(next);
 }
 
 /** `backupCodes` n'est renvoyé qu'une fois, dans l'état de l'action : jamais dans une URL ni un cookie. */
-export type EnrollState = { error?: string; backupCodes?: string[] } | undefined;
+export type EnrollState = { error?: string; warning?: string; backupCodes?: string[] } | undefined;
 
 export async function confirmEnroll(_prev: EnrollState, formData: FormData): Promise<EnrollState> {
   const session = await readSession();
@@ -60,7 +71,16 @@ export async function confirmEnroll(_prev: EnrollState, formData: FormData): Pro
   const result = await confirmEnrollment(session.userId, code.data);
   if (!result.ok) return { error: result.error };
   // La session est renouvelée : l'ancien identifiant n'est plus valable après cet appel.
-  if (!session.mfaVerified) await completeMfa(session.sessionId);
+  if (!session.mfaVerified) {
+    try {
+      await completeMfa(session.sessionId);
+    } catch (err) {
+      // La 2FA est activée : les codes de secours doivent être affichés malgré tout (ils ne le seront
+      // plus jamais). La session n'est pas validée : un code sera redemandé pour continuer.
+      console.error("[auth] échec du renouvellement de session après l'enrôlement", err);
+      return { backupCodes: result.backupCodes, warning: ENROLL_SESSION_NOT_RENEWED };
+    }
+  }
   return { backupCodes: result.backupCodes };
 }
 
