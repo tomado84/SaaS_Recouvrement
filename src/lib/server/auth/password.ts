@@ -152,7 +152,7 @@ export async function resetPassword(
 /**
  * Changement depuis « Mon compte » (session 2FA validée, contrôlée par l'appelant). Chaque essai
  * est réservé sur `pwchange:user:<id>` avant la vérification du mot de passe actuel ; remise à
- * zéro en cas de succès. Les autres sessions sont révoquées, pas la courante.
+ * zéro dès que le mot de passe actuel est vérifié (même si le nouveau est ensuite refusé). Les autres sessions sont révoquées, pas la courante.
  */
 export async function changePassword(userId: string, sessionId: string, current: string, next: string): Promise<Result> {
   const user = await db.user.findUnique({ where: { id: userId }, select: { email: true, passwordHash: true, disabledAt: true } });
@@ -167,6 +167,8 @@ export async function changePassword(userId: string, sessionId: string, current:
   }
 
   if (!(await bcrypt.compare(current, user.passwordHash))) return { ok: false, error: CURRENT_PASSWORD_WRONG };
+  // Identité prouvée : un nouveau mot de passe refusé par la politique ne doit pas bloquer l'utilisateur.
+  await resetRateLimit(key);
   if (next === current) return { ok: false, error: SAME_PASSWORD };
   const pw = checkPassword(next, user.email);
   if (!pw.ok) return { ok: false, error: pw.reason };
@@ -179,7 +181,6 @@ export async function changePassword(userId: string, sessionId: string, current:
     await tx.passwordResetToken.updateMany({ where: { userId, usedAt: null }, data: { usedAt: now } });
     await revokeAllSessions(userId, sessionId, now, tx);
   });
-  await resetRateLimit(key);
   await safeSend(user.email, passwordChangedEmail());
   await logSecurityEvent("PASSWORD_CHANGED", { userId });
   return { ok: true };
