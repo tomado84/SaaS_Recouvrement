@@ -169,6 +169,41 @@ describe.skipIf(!hasDb)("membres de l'agence", () => {
       expect(logs[0].metadata).toEqual({ targetUserId: agent.id, role: "AGENT" });
     });
 
+    it("retrait : les invitations en attente créées par la personne retirée sont révoquées et auditées", async () => {
+      const org = await createTestOrg();
+      const other = await createTestOrg();
+      const { user: owner } = await createTestUser({ orgId: org.id, role: "OWNER" });
+      const { user: admin } = await createTestUser({ orgId: org.id, role: "ADMIN" });
+      await db.membership.create({ data: { userId: admin.id, organizationId: other.id, role: "ADMIN" } });
+
+      const invite = async (orgId: string, actor: { id: string }, role: Role, as: Role) => {
+        const email = freshEmail();
+        expect((await inviteMember(orgId, actorOf(actor, as), email, role)).ok).toBe(true);
+        return db.invitation.findFirstOrThrow({ where: { organizationId: orgId, email } });
+      };
+      const pendingRow = await invite(org.id, admin, "AGENT", "ADMIN");
+      const acceptedRow = await invite(org.id, admin, "MANAGER", "ADMIN");
+      const byOwnerRow = await invite(org.id, owner, "AGENT", "OWNER");
+      const elsewhereRow = await invite(other.id, admin, "AGENT", "ADMIN");
+      await db.invitation.update({ where: { id: acceptedRow.id }, data: { acceptedAt: new Date() } });
+      const expired = await db.invitation.create({
+        data: { organizationId: org.id, email: freshEmail(), role: "AGENT", tokenHash: rnd(), invitedById: admin.id, expiresAt: new Date(Date.now() - 1000) },
+      });
+
+      expect(await removeMember(org.id, actorOf(owner, "OWNER"), admin.id)).toEqual({ ok: true });
+
+      const after = async (id: string) => (await db.invitation.findUniqueOrThrow({ where: { id } })).revokedAt;
+      expect(await after(pendingRow.id)).not.toBeNull();
+      expect(await after(acceptedRow.id)).toBeNull();
+      expect(await after(byOwnerRow.id)).toBeNull();
+      expect(await after(elsewhereRow.id)).toBeNull();
+      expect(await after(expired.id)).toBeNull();
+      const logs = await auditOf(org.id, "invitation.revoked");
+      expect(logs.map((l) => [l.userId, l.metadata])).toEqual([
+        [owner.id, { invitationId: pendingRow.id, reason: "inviter_removed", targetUserId: admin.id }],
+      ]);
+    });
+
     it("retrait d'un membre d'une autre agence : sessions conservées", async () => {
       const org = await createTestOrg();
       const other = await createTestOrg();
