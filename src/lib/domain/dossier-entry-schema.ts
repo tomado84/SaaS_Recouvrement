@@ -1,6 +1,7 @@
 // Schéma de saisie partagé client / serveur (spec sprint 2A). Pur : sans db ni server-only.
 import { z } from "zod";
-import { checkComponent } from "./claims";
+import { checkComponent, FIXED_INDEMNITY_CENTS } from "./claims";
+import { formatEUR } from "./money";
 import { normalizeRefKey, parseAmountCents, parseDateOnly, todayInParis } from "./normalize";
 import type { DebtorType } from "./types";
 
@@ -101,7 +102,12 @@ export function validateClaimEntry(claim: ClaimEntry, debtorType: DebtorType, to
     if (!amount.ok) out.push(amount.reason);
     const res = checkComponent(line.component, { debtorType, hasEnforceableTitle: claim.hasEnforceableTitle });
     if (!res.ok) out.push(res.reason);
+    // Indemnité forfaitaire légale (L441-10 C. com.) : montant fixe, plafond côté serveur aussi.
+    else if (line.component === "FIXED_INDEMNITY" && amount.ok && amount.cents > FIXED_INDEMNITY_CENTS)
+      out.push(`L'indemnité forfaitaire ne peut pas dépasser ${formatEUR(FIXED_INDEMNITY_CENTS)}.`);
   }
+  if (claim.lines.filter((l) => l.component === "FIXED_INDEMNITY").length > 1)
+    out.push("Une facture ne porte qu'une seule indemnité forfaitaire.");
   return out;
 }
 

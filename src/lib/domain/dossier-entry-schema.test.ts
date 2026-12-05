@@ -31,6 +31,19 @@ describe("validateClaimEntry", () => {
     expect(validateClaimEntry(claim({ lines: [{ component: "FIXED_INDEMNITY", amount: "40" }] }), "CONSUMER", TODAY).length).toBe(1));
 });
 
+describe("validateClaimEntry : indemnité forfaitaire", () => {
+  const P = { component: "PRINCIPAL" as const, amount: "100" };
+  const F = (amount: string) => ({ component: "FIXED_INDEMNITY" as const, amount });
+  it("une ligne de 40 € ou moins : acceptée", () => {
+    expect(validateClaimEntry(claim({ lines: [P, F("40")] }), "COMPANY", TODAY)).toEqual([]);
+    expect(validateClaimEntry(claim({ lines: [P, F("25")] }), "COMPANY", TODAY)).toEqual([]);
+  });
+  it("plus de 40 € : refusée", () =>
+    expect(validateClaimEntry(claim({ lines: [P, F("400")] }), "COMPANY", TODAY).join()).toMatch(/indemnité forfaitaire.*40,00/));
+  it("deux lignes sur une même facture : refusées", () =>
+    expect(validateClaimEntry(claim({ lines: [P, F("40"), F("40")] }), "COMPANY", TODAY).join()).toMatch(/une seule indemnité forfaitaire/));
+});
+
 describe("validateClaimEntry : « aujourd'hui » est le jour de Paris", () => {
   it("à 00:30 à Paris (23:30 UTC la veille), une date du jour n'est pas dans le futur", () => {
     const now = new Date("2026-11-28T23:30:00Z");
