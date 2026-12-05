@@ -48,9 +48,9 @@ Ouvrez http://localhost:3000 et connectez-vous avec `gestionnaire@demo.test` (ge
 | `APP_URL` | URL publique de l'application, utilisée dans les liens des emails (invitation, réinitialisation) |
 | `MAIL_FROM` | Expéditeur des emails |
 | `BREVO_API_KEY` | Clé API Brevo ; facultative hors production. Sans elle, les emails (liens d'invitation et de réinitialisation) sont affichés dans la console du serveur |
-| `TRUSTED_PROXY_HOPS` | Nombre de proxys de confiance devant l'application (entier, 0 par défaut) ; voir « Déploiement » |
+| `TRUSTED_PROXY_HOPS` | Nombre de proxys de confiance devant l'application (entier ; 0 par défaut hors production, valeur explicite obligatoire en production) ; voir « Déploiement » |
 
-Ces variables sont vérifiées au démarrage du serveur (`src/instrumentation.ts`) : une `ENCRYPTION_KEY` absente ou qui n'est pas exactement 32 octets en base64 standard, ou, en production, une `APP_URL` ou une `BREVO_API_KEY` manquante, ou un `TRUSTED_PROXY_HOPS` qui n'est pas un entier, empêchent le démarrage.
+Ces variables sont vérifiées au démarrage du serveur (`src/instrumentation.ts`) : une `ENCRYPTION_KEY` absente ou qui n'est pas exactement 32 octets en base64 standard, ou, en production, une `APP_URL`, une `BREVO_API_KEY` ou un `TRUSTED_PROXY_HOPS` manquant, ou un `TRUSTED_PROXY_HOPS` qui n'est pas un entier, empêchent le démarrage.
 
 ## Déploiement
 
@@ -62,7 +62,9 @@ L'adresse IP du client sert aux limites de tentatives par IP (connexion, mot de 
 - `1` : un répartiteur de charge devant l'application (cas habituel) ; le dernier élément est retenu.
 - `2` : par exemple un CDN puis un répartiteur de charge ; l'avant-dernier élément est retenu.
 
-Une valeur trop grande permet à un client de choisir son IP ; une valeur trop petite fait compter tous les clients sous l'IP du proxy. Les adresses IPv6 sont regroupées par préfixe /64 dans les clés de limitation.
+Une valeur trop grande permet à un client de choisir son IP ; une valeur trop petite fait compter tous les clients sous l'IP du proxy. Les adresses IPv6 sont regroupées par préfixe /64 dans les clés de limitation. En production, la variable doit être écrite explicitement (`0` compris) : le serveur refuse de démarrer sans elle.
+
+**L'application ne doit être joignable QUE par le proxy de confiance** (port de `next start` fermé à Internet, réseau privé ou règle de pare-feu n'acceptant que le répartiteur). `next start` ne remplit `X-Forwarded-For` avec l'adresse de la connexion que si l'en-tête est absent : un client qui joindrait directement l'application pourrait donc choisir l'IP retenue en envoyant lui-même l'en-tête.
 
 ## Administration
 

@@ -40,10 +40,16 @@ describe("instrumentation : contrôle de l'environnement au démarrage", () => {
     vi.stubEnv("APP_URL", "");
     await expect(register()).rejects.toThrow("APP_URL manquante en production");
     vi.stubEnv("APP_URL", "https://app.exemple.fr");
+    await expect(register()).rejects.toThrow("TRUSTED_PROXY_HOPS manquante en production");
+    vi.stubEnv("TRUSTED_PROXY_HOPS", "  ");
+    await expect(register()).rejects.toThrow("TRUSTED_PROXY_HOPS manquante en production");
+    vi.stubEnv("TRUSTED_PROXY_HOPS", "0");
+    await expect(register()).resolves.toBeUndefined();
+    vi.stubEnv("TRUSTED_PROXY_HOPS", "1");
     await expect(register()).resolves.toBeUndefined();
   });
 
-  it("TRUSTED_PROXY_HOPS : entier positif ou nul, absent accepté (0)", async () => {
+  it("TRUSTED_PROXY_HOPS : entier positif ou nul, absent accepté hors production (0)", async () => {
     for (const ok of ["", "0", "1", "2"]) {
       vi.stubEnv("TRUSTED_PROXY_HOPS", ok);
       await expect(register(), ok).resolves.toBeUndefined();
