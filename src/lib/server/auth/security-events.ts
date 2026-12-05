@@ -1,3 +1,4 @@
+import type { Prisma } from "@/generated/prisma/client";
 import { db } from "../db";
 import type { ClientMeta } from "./sessions";
 
@@ -22,7 +23,7 @@ export type SecurityEventType =
 /** Journal des événements de sécurité (hors agence : connexion, 2FA, mots de passe, sessions). */
 export async function logSecurityEvent(
   type: SecurityEventType,
-  data: { userId?: string; meta?: ClientMeta; metadata?: Record<string, unknown> },
+  data: { userId?: string; meta?: ClientMeta; metadata?: Prisma.InputJsonValue },
 ): Promise<void> {
   await db.securityEvent.create({
     data: {
@@ -30,7 +31,7 @@ export async function logSecurityEvent(
       userId: data.userId ?? null,
       ip: data.meta?.ip ?? null,
       userAgent: data.meta?.userAgent ?? null,
-      metadata: data.metadata as object | undefined,
+      metadata: data.metadata,
     },
   });
 }
