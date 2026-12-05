@@ -26,7 +26,7 @@ export function checkPassword(
   if (new TextEncoder().encode(password).length > PASSWORD_MAX_BYTES) {
     return {
       ok: false,
-      reason: `Le mot de passe est trop long : ${PASSWORD_MAX_BYTES} caractères au plus (un caractère accentué compte double).`,
+      reason: `Le mot de passe est trop long : ${PASSWORD_MAX_BYTES} octets au plus. Une lettre sans accent ou un chiffre compte pour 1 octet ; une lettre accentuée, le symbole € ou un emoji comptent pour 2 à 4 octets.`,
     };
   }
   const local = normalizeEmail(email).split("@")[0] ?? "";
