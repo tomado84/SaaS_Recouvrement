@@ -1,12 +1,14 @@
+import { createHmac, hkdfSync } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { db } from "../db";
 import { decrypt, encrypt, sha256 } from "../crypto";
+import { getEncryptionKey } from "../env";
 import { mfaLockedEmail, sendMail } from "../mail";
 import { generateBackupCodes, ipRateLimitKey, normalizeBackupCode, normalizeEmail } from "@/lib/domain/auth-rules";
 import { hitRateLimit, LIMITS, resetRateLimit } from "./rate-limit";
 import { logSecurityEvent } from "./security-events";
 import { revokeSession, type ClientMeta } from "./sessions";
-import { generateTotpSecret, totpQrDataUrl, totpUri, verifyTotp } from "./totp";
+import { totpQrDataUrl, totpUri, verifyTotp } from "./totp";
 
 /**
  * Parcours de connexion : mot de passe, puis second facteur (TOTP ou code de secours),
@@ -63,12 +65,6 @@ export async function checkCredentials(
   }
 
   await resetRateLimit(emailKey);
-  if (user.totpEnabledAt === null) {
-    // Nouvelle connexion d'un compte sans 2FA : un secret en attente (affiché lors d'une connexion
-    // précédente, peut-être par un tiers qui connaît le mot de passe) est abandonné. Il n'est réutilisé
-    // qu'à l'intérieur d'une même connexion (rechargement de la page d'enrôlement).
-    await db.user.updateMany({ where: { id: user.id, totpEnabledAt: null }, data: { totpSecretEnc: null, totpLastStep: null } });
-  }
   await logSecurityEvent("LOGIN_SUCCESS", { userId: user.id, meta });
   return { ok: true, userId: user.id, needsEnrollment: user.totpEnabledAt === null };
 }
@@ -171,29 +167,62 @@ export async function verifySecondFactor(
   return fail(byUser.count >= mfaLimit ? MFA_LOCKED : MFA_ERROR);
 }
 
-/**
- * Démarre l'enrôlement : génère un secret, le stocke chiffré (`totpEnabledAt` reste null tant que
- * l'utilisateur n'a pas confirmé un code). Un secret déjà en attente est réutilisé : recharger la page
- * après avoir scanné le QR code ne doit pas rendre l'application d'authentification inutilisable.
- * Refusé si la 2FA est déjà activée : sinon, connaître le mot de passe suffirait à enregistrer un
- * nouvel authentificateur et à contourner la 2FA.
- */
-export async function beginEnrollment(userId: string): Promise<{ secret: string; qrDataUrl: string; uri: string }> {
-  const user = await db.user.findUnique({ where: { id: userId }, select: { email: true, disabledAt: true } });
-  if (!user || user.disabledAt) throw new Error("Compte introuvable");
-  // Écriture conditionnelle (aucun secret en attente) : deux onglets ouverts en même temps finissent
-  // par afficher le même secret.
-  const fresh = generateTotpSecret();
-  const created = await db.user.updateMany({
-    where: { id: userId, totpEnabledAt: null, totpSecretEnc: null },
-    data: { totpSecretEnc: encrypt(fresh), totpLastStep: null },
-  });
-  let secret = fresh;
-  if (created.count !== 1) {
-    const current = await db.user.findUnique({ where: { id: userId }, select: { totpEnabledAt: true, totpSecretEnc: true } });
-    if (!current || current.totpEnabledAt || !current.totpSecretEnc) throw new Error("La double authentification est déjà activée");
-    secret = decrypt(current.totpSecretEnc);
+const ENROLL_NO_PENDING = "Aucun enrôlement en cours. Rechargez la page.";
+const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+function base32(bytes: Buffer): string {
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += BASE32[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
   }
+  if (bits > 0) out += BASE32[(value << (5 - bits)) & 31];
+  return out;
+}
+
+/**
+ * Secret TOTP proposé pendant l'enrôlement, DÉRIVÉ de la session (HMAC-SHA-256 avec une clé tirée
+ * d'ENCRYPTION_KEY par HKDF) : rien n'est stocké tant que l'enrôlement n'est pas confirmé. Le secret
+ * est stable dans une même session (rechargement, plusieurs onglets) et différent dans toute autre
+ * session : une personne qui connaît le mot de passe et ouvre sa propre session ne peut ni lire le
+ * secret du titulaire ni lui faire adopter le sien. 20 octets (160 bits) en base32.
+ */
+export function enrollmentSecret(userId: string, sessionId: string): string {
+  const key = Buffer.from(hkdfSync("sha256", getEncryptionKey(), Buffer.alloc(0), "mandato:totp-enroll:v1", 32));
+  const mac = createHmac("sha256", key).update(`totp-enroll:${sessionId}:${userId}`).digest();
+  return base32(mac.subarray(0, 20));
+}
+
+/** Session de l'utilisateur encore utilisable pour l'enrôlement (non révoquée, non expirée, 2FA non validée). */
+function enrollableSession(
+  session: { userId: string; revokedAt: Date | null; expiresAt: Date; mfaVerifiedAt: Date | null } | null,
+  userId: string,
+  now: Date,
+): boolean {
+  return !!session && session.userId === userId && !session.revokedAt && !session.mfaVerifiedAt && now < session.expiresAt;
+}
+
+/**
+ * Démarre l'enrôlement pour la session `sessionId` : renvoie le secret dérivé de cette session (voir
+ * `enrollmentSecret`), sans rien écrire. Refusé si la 2FA est déjà activée : sinon, connaître le mot
+ * de passe suffirait à enregistrer un nouvel authentificateur et à contourner la 2FA.
+ */
+export async function beginEnrollment(
+  userId: string,
+  sessionId: string,
+): Promise<{ secret: string; qrDataUrl: string; uri: string }> {
+  const user = await db.user.findUnique({ where: { id: userId }, select: { email: true, disabledAt: true, totpEnabledAt: true } });
+  if (!user || user.disabledAt) throw new Error("Compte introuvable");
+  if (user.totpEnabledAt) throw new Error("La double authentification est déjà activée");
+  const session = await db.session.findUnique({ where: { id: sessionId } });
+  if (!enrollableSession(session, userId, new Date())) throw new Error("Session invalide");
+  const secret = enrollmentSecret(userId, sessionId);
   const uri = totpUri(secret, user.email);
   return { secret, qrDataUrl: await totpQrDataUrl(uri), uri };
 }
@@ -202,30 +231,46 @@ function hashBackupCodes(userId: string, codes: string[]) {
   return codes.map((code) => ({ userId, codeHash: sha256(normalizeBackupCode(code)) }));
 }
 
+/**
+ * Confirme l'enrôlement depuis la session `sessionId` : seul le secret dérivé de CETTE session est
+ * accepté. Dans une même transaction : secret chiffré enregistré et 2FA activée (conditionnel :
+ * `totpEnabledAt` encore null), codes de secours remplacés, et toutes les AUTRES sessions du compte
+ * dont la 2FA n'est pas validée sont révoquées (une session ouverte par un tiers qui connaît le mot de
+ * passe ne survit pas à l'activation).
+ */
 export async function confirmEnrollment(
   userId: string,
+  sessionId: string,
   code: string,
 ): Promise<{ ok: true; backupCodes: string[] } | { ok: false; error: string }> {
-  const user = await db.user.findUnique({ where: { id: userId } });
-  if (!user || user.disabledAt || user.totpEnabledAt || !user.totpSecretEnc) {
-    return { ok: false, error: "Aucun enrôlement en cours. Rechargez la page." };
-  }
-  const totp = verifyTotp(decrypt(user.totpSecretEnc), code, null);
+  const now = new Date();
+  const user = await db.user.findUnique({ where: { id: userId }, select: { disabledAt: true, totpEnabledAt: true } });
+  if (!user || user.disabledAt || user.totpEnabledAt) return { ok: false, error: ENROLL_NO_PENDING };
+  const session = await db.session.findUnique({ where: { id: sessionId } });
+  if (!enrollableSession(session, userId, now)) return { ok: false, error: ENROLL_NO_PENDING };
+  const secret = enrollmentSecret(userId, sessionId);
+  const totp = verifyTotp(secret, code, null, now);
   if (!totp.ok) return { ok: false, error: MFA_ERROR };
 
   const backupCodes = generateBackupCodes();
   const enrolled = await db.$transaction(async (tx) => {
-    // Conditionnel : ni déjà activé, ni secret remplacé entre-temps par un autre onglet.
+    // La session doit être encore valable au moment de l'écriture.
+    const current = await tx.session.findUnique({ where: { id: sessionId } });
+    if (!enrollableSession(current, userId, now)) return false;
     const updated = await tx.user.updateMany({
-      where: { id: userId, totpEnabledAt: null, totpSecretEnc: user.totpSecretEnc },
-      data: { totpEnabledAt: new Date(), totpLastStep: totp.step },
+      where: { id: userId, totpEnabledAt: null, disabledAt: null },
+      data: { totpSecretEnc: encrypt(secret), totpEnabledAt: now, totpLastStep: totp.step },
     });
     if (updated.count !== 1) return false;
     await tx.backupCode.deleteMany({ where: { userId } });
     await tx.backupCode.createMany({ data: hashBackupCodes(userId, backupCodes) });
+    await tx.session.updateMany({
+      where: { userId, id: { not: sessionId }, revokedAt: null, mfaVerifiedAt: null },
+      data: { revokedAt: now },
+    });
     return true;
   });
-  if (!enrolled) return { ok: false, error: "Aucun enrôlement en cours. Rechargez la page." };
+  if (!enrolled) return { ok: false, error: ENROLL_NO_PENDING };
   await logSecurityEvent("MFA_ENROLLED", { userId });
   return { ok: true, backupCodes };
 }

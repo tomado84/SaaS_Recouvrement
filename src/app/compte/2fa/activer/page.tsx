@@ -19,7 +19,7 @@ export default async function EnrollPage() {
     // l'action). Pas de redirect() ici, pour que le formulaire puisse afficher les codes de secours
     // renvoyés par l'action ; sans codes à afficher, le formulaire renvoie lui-même vers /app.
   } else {
-    const { secret, qrDataUrl } = await beginEnrollment(session.userId);
+    const { secret, qrDataUrl } = await beginEnrollment(session.userId, session.sessionId);
     enrollment = { secret, qrDataUrl };
   }
 
