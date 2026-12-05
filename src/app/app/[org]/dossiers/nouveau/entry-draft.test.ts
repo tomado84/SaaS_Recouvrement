@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DossierEntrySchema, type DebtorBase } from "@/lib/domain/dossier-entry-schema";
 import {
-  claimToInvoiceDraft, debtorDraftToEntry, debtorToDraft, draftKey, draftToInput, draftToProbe, emptyDraft, entryReducer,
+  claimToInvoiceDraft, commitLabel, debtorDraftToEntry, debtorToDraft, draftKey, draftToInput, draftToProbe, emptyDraft, entryReducer,
   invoiceToClaimEntry, stepErrors, unansweredProposals, visibleDebtorInfo, type EntryAction, type EntryDraft, type StoredClaim,
 } from "./entry-draft";
 
@@ -303,5 +303,21 @@ describe("débiteur retenu : instantané chargé (debtorBase)", () => {
     d = entryReducer(d, { type: "rebaseDebtor", base: fresh });
     expect(d.debtor).toMatchObject({ existingDebtorId: "d1", phones: "0102030405", emails: "collegue@test.invalid", city: "Lyon" });
     expect(d.debtor.base).toEqual(fresh);
+  });
+});
+
+describe("commitLabel", () => {
+  const existing = (id: string) => ({ kind: "EXISTING" as const, dossierId: id, invoiceKeys: ["F"], alerts: [] });
+  const created = (id: string) => ({ kind: "NEW" as const, conventionId: id, invoiceKeys: ["F"], alerts: [] });
+  const plan = (targets: (ReturnType<typeof existing> | ReturnType<typeof created>)[]) => ({ targets, pending: [], rejected: [] });
+  it("factures toutes rattachées à des dossiers existants : « Ajouter au dossier »", () => {
+    expect(commitLabel(plan([existing("d1")]))).toBe("Ajouter au dossier");
+    expect(commitLabel(plan([existing("d1"), existing("d2")]))).toBe("Ajouter aux dossiers");
+  });
+  it("nouveau dossier : « Créer le dossier » ; mélange : « Enregistrer »", () => {
+    expect(commitLabel(plan([created("c1")]))).toBe("Créer le dossier");
+    expect(commitLabel(plan([created("c1"), created("c1")]))).toBe("Créer les dossiers");
+    expect(commitLabel(plan([created("c1"), existing("d1")]))).toBe("Enregistrer");
+    expect(commitLabel(plan([]))).toBe("Créer le dossier");
   });
 });

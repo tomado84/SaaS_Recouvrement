@@ -4,10 +4,10 @@ import Link from "next/link";
 import type { EntryTarget } from "@/lib/domain/dossier-grouping";
 import { normalizeRefKey } from "@/lib/domain/normalize";
 import { ALERT_LABELS } from "../labels";
-import { conventionLabel, type ConventionOption } from "./entry-draft";
+import { commitLabel, conventionLabel, type ConventionOption } from "./entry-draft";
 import type { EntryController } from "./entry-shell";
 
-/** Récapitulatif facture par facture, choix demandés, puis « Créer le dossier ». */
+/** Récapitulatif facture par facture, choix demandés, puis « Créer le dossier » (ou « Ajouter au dossier »). */
 export function EntryReview({ entry }: { entry: EntryController }) {
   const { review } = entry;
   if (!review) return null;
@@ -82,7 +82,7 @@ export function EntryReview({ entry }: { entry: EntryController }) {
       </ul>
       {entry.stale && <p className="text-sm text-amber-700">La saisie a changé depuis la vérification : vérifiez à nouveau.</p>}
       <button type="button" className="btn" onClick={entry.commit} disabled={!canCreate}>
-        {entry.busy ? "Enregistrement…" : "Créer le dossier"}
+        {entry.busy ? "Enregistrement…" : commitLabel(plan)}
       </button>
     </div>
   );

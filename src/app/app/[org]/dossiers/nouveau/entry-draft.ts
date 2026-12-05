@@ -2,6 +2,7 @@
 // « use client », ni db ni server-only) : importable par la page serveur (cookie) et testable.
 import { z } from "zod";
 import { checkComponent, FIXED_INDEMNITY_CENTS } from "@/lib/domain/claims";
+import type { EntryPlan } from "@/lib/domain/dossier-grouping";
 import {
   COUNTRY_MESSAGE,
   debtorBaseOf,
@@ -432,4 +433,13 @@ export function draftToProbe(draft: EntryDraft, today: string): DossierEntryInpu
   };
   const parsed = DossierEntrySchema.safeParse(probe);
   return parsed.success ? parsed.data : null;
+}
+
+/** Intitulé du bouton d'enregistrement : « Ajouter au dossier » quand aucun dossier n'est créé. */
+export function commitLabel(plan: Pick<EntryPlan, "targets">): string {
+  const created = plan.targets.filter((t) => t.kind === "NEW").length;
+  const attached = plan.targets.length - created;
+  if (attached > 0 && created === 0) return attached > 1 ? "Ajouter aux dossiers" : "Ajouter au dossier";
+  if (attached > 0) return "Enregistrer";
+  return created > 1 ? "Créer les dossiers" : "Créer le dossier";
 }
