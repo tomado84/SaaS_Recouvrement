@@ -10,6 +10,8 @@ import {
   revokeAllSessions,
   revokeSession,
   revokeSessionByToken,
+  SESSION_ABSOLUTE_MS,
+  SESSION_IDLE_MS,
 } from "@/lib/server/auth/sessions";
 import { logSecurityEvent } from "@/lib/server/auth/security-events";
 import { defaultOrgSlug, requireOrg } from "@/lib/server/tenant";
@@ -87,6 +89,46 @@ describe.skipIf(!hasDb)("sessions en base", () => {
     expect(await findSession(token, new Date(t1.getTime() + 2 * H - 1000))).not.toBeNull();
     const t2 = new Date(t1.getTime() + 2 * H - 1000);
     expect(await findSession(token, new Date(t2.getTime() + 2 * H + 1000))).toBeNull();
+  });
+
+  it("expiration absolue : valable 1 ms avant la borne, refusée à la borne exacte (8 h)", async () => {
+    const { user } = await createTestUser();
+    const t0 = new Date("2026-11-27T08:00:00Z");
+    const end = t0.getTime() + SESSION_ABSOLUTE_MS;
+    for (const [at, valid] of [
+      [end - 1, true],
+      [end, false],
+    ] as const) {
+      const { token, sessionId } = await createSessionRecord(user.id, meta, t0);
+      // Activité récente : seule l'expiration absolue joue.
+      await db.session.update({ where: { id: sessionId }, data: { lastSeenAt: new Date(end - 60_000) } });
+      expect(await findSession(token, new Date(at)) !== null, String(at - end)).toBe(valid);
+    }
+  });
+
+  it("inactivité : valable à exactement 2 h sans passage, refusée 1 ms après", async () => {
+    const { user } = await createTestUser();
+    const t0 = new Date("2026-11-27T08:00:00Z");
+    for (const [idle, valid] of [
+      [SESSION_IDLE_MS, true],
+      [SESSION_IDLE_MS + 1, false],
+    ] as const) {
+      const { token } = await createSessionRecord(user.id, meta, t0);
+      expect(await findSession(token, new Date(t0.getTime() + idle)) !== null, String(idle)).toBe(valid);
+    }
+  });
+
+  it("markMfaVerifiedAndRotate conserve l'expiration absolue de la session d'origine", async () => {
+    const { user } = await createTestUser();
+    const t0 = new Date("2026-11-27T08:00:00Z");
+    const { sessionId } = await createSessionRecord(user.id, meta, t0);
+    const t1 = new Date(t0.getTime() + 30 * 60 * 1000);
+    await db.session.update({ where: { id: sessionId }, data: { lastSeenAt: t1 } });
+    const { token } = await markMfaVerifiedAndRotate(sessionId, meta, t1);
+    const fresh = await db.session.findUniqueOrThrow({ where: { tokenHash: sha256(token) } });
+    expect(fresh.expiresAt).toEqual(new Date(t0.getTime() + SESSION_ABSOLUTE_MS));
+    expect(fresh.createdAt).toEqual(t1);
+    expect(fresh.mfaVerifiedAt).toEqual(t1);
   });
 
   it("ne met à jour lastSeenAt qu'après plus d'une minute", async () => {

@@ -161,6 +161,20 @@ describe.skipIf(!hasDb)("mot de passe oublié et changement de mot de passe", ()
     });
   });
 
+  describe("requestPasswordReset : IP inconnue", () => {
+    it("pas de clé IP, la limite par email s'applique, événement sans IP", async () => {
+      const { user } = await createTestUser();
+      const noIp = { userAgent: "vitest" };
+      const [limit] = LIMITS.resetEmail;
+      for (let i = 0; i <= limit; i++) await requestReset(user.email, noIp);
+      expect(mailsTo(user.email)).toHaveLength(limit);
+      expect(await db.rateLimit.count({ where: { key: { startsWith: "reset:ip:undefined" } } })).toBe(0);
+      const ev = await db.securityEvent.findMany({ where: { userId: user.id, type: "PASSWORD_RESET_REQUESTED" } });
+      expect(ev).toHaveLength(limit);
+      expect(ev.every((e) => e.ip === null)).toBe(true);
+    });
+  });
+
   describe("resetPassword", () => {
     it("ancien mot de passe refusé, nouveau accepté, toutes les sessions révoquées, email envoyé", async () => {
       const { user, password } = await createTestUser();
