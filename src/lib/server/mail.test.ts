@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  cleanSubject,
   invitationEmail,
   mfaLockedEmail,
   mfaResetByAdminEmail,
@@ -113,5 +114,28 @@ describe("modèles", () => {
     const l = mfaLockedEmail();
     expect(l.text).toContain("1 heure");
     expect(l.text).toContain("mot de passe");
+  });
+
+  it("liens : http et https seulement", () => {
+    expect(passwordResetEmail({ link: "http://localhost:3000/r" }).text).toContain("http://localhost:3000/r");
+    for (const link of ["javascript:alert(1)", "JAVASCRIPT:alert(1)", "data:text/html,x", "mailto:a@b.fr", "//x.fr/r", "pas une url", ""]) {
+      expect(() => passwordResetEmail({ link }), link).toThrow(/Lien d'email/);
+      expect(() => invitationEmail({ orgName: "A", role: "AGENT", link }), link).toThrow(/Lien d'email/);
+    }
+  });
+
+  it("sujet : retours à la ligne et caractères de contrôle retirés", () => {
+    const m = invitationEmail({ orgName: "Agence\r\nBcc: x@evil.fr\u0000\tLyon", role: "AGENT", link: "https://x.fr" });
+    expect(m.subject).toBe("Invitation à rejoindre Agence Bcc: x@evil.fr Lyon sur Mandato");
+    expect(m.subject).not.toMatch(/[\r\n\u0000\t]/);
+    expect(cleanSubject("a\u2028b\u0085c")).toBe("a b c");
+  });
+});
+
+describe("sendMail : sujet nettoyé", () => {
+  it("le sujet transmis ne contient ni CR ni LF", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    await sendMail({ ...msg, subject: "Sujet\r\nX-Autre: 1" });
+    expect(info.mock.calls[0][0]).toContain("Sujet : Sujet X-Autre: 1\n");
   });
 });

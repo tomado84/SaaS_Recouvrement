@@ -18,8 +18,29 @@ function parseSender(from: string): { name?: string; email: string } {
   return name ? { name, email: m[2].trim() } : { email: m[2].trim() };
 }
 
+/**
+ * Sujet sur une seule ligne : retours à la ligne et autres caractères de contrôle remplacés par une
+ * espace (un nom d'agence ne doit pas pouvoir ajouter d'en-tête ni de ligne au message).
+ */
+export function cleanSubject(subject: string): string {
+  return subject.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/ {2,}/g, " ").trim();
+}
+
+/** Lien d'email : uniquement http(s) (jamais javascript:, data:, etc.), sinon erreur. */
+function safeLink(link: string): string {
+  let protocol: string;
+  try {
+    protocol = new URL(link).protocol;
+  } catch {
+    throw new Error("Lien d'email invalide");
+  }
+  if (protocol !== "https:" && protocol !== "http:") throw new Error("Lien d'email refusé : seuls http et https sont acceptés");
+  return link;
+}
+
 export async function sendMail(msg: MailMessage): Promise<void> {
   const { from, brevoApiKey } = getMailConfig();
+  msg = { ...msg, subject: cleanSubject(msg.subject) };
   if (!brevoApiKey) {
     console.info(`[mail] À : ${msg.to}\n[mail] Sujet : ${msg.subject}\n[mail] Texte :\n${msg.text}`);
     return;
@@ -48,12 +69,13 @@ function esc(value: string): string {
 }
 
 /** Construit text + html à partir de paragraphes (texte brut) et d'un lien optionnel. */
-function build(subject: string, paragraphs: string[], link?: string): MailTemplate {
+function build(subject: string, paragraphs: string[], rawLink?: string): MailTemplate {
+  const link = rawLink === undefined ? undefined : safeLink(rawLink);
   const text = [...paragraphs, ...(link ? [link] : [])].join("\n\n");
   const htmlParts = paragraphs.map((p) => `<p>${esc(p)}</p>`);
   if (link) htmlParts.push(`<p><a href="${esc(link)}">${esc(link)}</a></p>`);
   const html = `<div style="font-family:sans-serif;font-size:15px;line-height:1.5;color:#1f2937">${htmlParts.join("")}</div>`;
-  return { subject, text, html };
+  return { subject: cleanSubject(subject), text, html };
 }
 
 export function invitationEmail(p: { orgName: string; inviterName?: string; role: string; link: string }): MailTemplate {
