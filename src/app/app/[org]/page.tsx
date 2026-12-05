@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { STATUS_LABELS, type DossierStatus } from "@/lib/domain/dossier-status";
-import { formatEUR } from "@/lib/domain/money";
+import { formatEUR, formatPercent } from "@/lib/domain/money";
 import { dashboardStats } from "@/lib/server/queries";
 import { requireOrg } from "@/lib/server/tenant";
 
@@ -11,7 +11,7 @@ export default async function Dashboard({ params }: PageProps<"/app/[org]">) {
   const tiles = [
     { label: "Encours à recouvrer", value: formatEUR(s.outstanding) },
     { label: "Recouvré (cumul)", value: formatEUR(s.collected) },
-    { label: "Taux de recouvrement", value: `${(s.recoveryRate * 100).toFixed(1)} %` },
+    { label: "Taux de recouvrement", value: formatPercent(s.recoveryRate, 1) },
     { label: "Dossiers actifs", value: String(s.active) },
   ];
   return (

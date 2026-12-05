@@ -4,7 +4,7 @@ import { addNote } from "@/app/actions/dossiers";
 import { StatusBadge } from "@/components/status-badge";
 import { editPolicy, isEngaged, requiresCompleteness } from "@/lib/domain/completeness";
 import { APPROVAL_REQUIRED, STATUS_LABELS, allowedTransitions, type DossierStatus } from "@/lib/domain/dossier-status";
-import { formatEUR } from "@/lib/domain/money";
+import { formatBps, formatEUR } from "@/lib/domain/money";
 import { formatDateOnly, todayInParis } from "@/lib/domain/normalize";
 import { loadCompleteness } from "@/lib/server/dossiers/sync";
 import { entryOutcome, eventActorNames, getDossier } from "@/lib/server/queries";
@@ -112,7 +112,7 @@ export default async function DossierPage({ params, searchParams }: PageProps<"/
         <div className="card">
           <h2 className="mb-2 font-medium">Solde</h2>
           <p className="text-3xl font-semibold tabular-nums">{formatEUR(d.balance)}</p>
-          <p className="mt-1 text-xs text-slate-500">Honoraires {(d.convention.feeRateBps / 100).toFixed(2)} % · reversement sous {d.convention.remittanceDays} j</p>
+          <p className="mt-1 text-xs text-slate-500">Honoraires {formatBps(d.convention.feeRateBps)} · reversement sous {d.convention.remittanceDays} j</p>
         </div>
         <div className="card">
           <h2 className="mb-2 font-medium">Actions</h2>

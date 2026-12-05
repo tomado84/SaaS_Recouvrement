@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { formatBps } from "@/lib/domain/money";
 import { isPostalAddressComplete } from "@/lib/domain/normalize";
 import { listMandants } from "@/lib/server/queries";
 import { requireOrg } from "@/lib/server/tenant";
@@ -32,7 +33,7 @@ export default async function MandantsPage({ params }: PageProps<"/app/[org]/man
                     </td>
                     <td className="px-4 py-2">{c?.reference ?? <span className="text-red-600">Aucune</span>}</td>
                     <td className="px-4 py-2">{c?.debtorScope}</td>
-                    <td className="px-4 py-2 text-right tabular-nums">{c ? `${(c.feeRateBps / 100).toFixed(2)} %` : "—"}</td>
+                    <td className="px-4 py-2 text-right tabular-nums">{c ? formatBps(c.feeRateBps) : "—"}</td>
                     <td className="px-4 py-2 text-right tabular-nums">{m._count.dossiers}</td>
                   </tr>
                 );

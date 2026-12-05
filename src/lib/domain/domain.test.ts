@@ -4,7 +4,7 @@ import { checkComponent } from "./claims";
 import { firstLetterIssues, frenchHolidays, isWithinContactWindow, orgComplianceIssues } from "./compliance";
 import { allowedTransitions, canTransition } from "./dossier-status";
 import { computeRemittance } from "./fees";
-import { applyBps, parseEuroToCents } from "./money";
+import { applyBps, formatBps, formatPercent, parseEuroToCents } from "./money";
 import { can } from "./permissions";
 import { prescriptionDate, prescriptionStatus } from "./prescription";
 
@@ -15,6 +15,12 @@ describe("montants", () => {
   });
   it("applique un taux en points de base avec arrondi", () => {
     expect(applyBps(10001, 1500)).toBe(1500);
+  });
+  it("affiche les pourcentages au format français", () => {
+    // Intl insère une espace insécable avant « % » : normalisée pour la comparaison.
+    const plain = (s: string) => s.replace(/\s/g, " ");
+    expect(plain(formatBps(1200))).toBe("12,00 %");
+    expect(plain(formatPercent(0.072, 1))).toBe("7,2 %");
   });
 });
 
