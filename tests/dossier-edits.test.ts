@@ -151,6 +151,55 @@ describe.skipIf(!hasDb)("modification des dossiers", () => {
     expect(await db.claim.count({ where: { dossierId } })).toBe(1);
   });
 
+  it("ajout : refus si la convention ne couvre pas le type de débiteur (motif distinct de la date)", async () => {
+    const { actor, mandant } = await setup({ scope: "B2B" });
+    const { dossierId, debtorId } = await createDossier(actor, mandant.id);
+    await db.debtor.update({ where: { id: debtorId }, data: { type: "CONSUMER", siren: null } });
+    const r = await addClaim(actor, dossierId, invoice(), NOW);
+    expect(r).toMatchObject({ status: "REFUSED", newDossier: true });
+    if (r.status === "REFUSED") {
+      expect(r.message).toMatch(/ne couvre pas ce type de débiteur/);
+      expect(r.message).not.toMatch(/prise en charge le/);
+    }
+    expect(await db.claim.count({ where: { dossierId } })).toBe(1);
+  });
+
+  for (const [status, alert] of [["TO_JUDICIAL", /judiciaire/], ["INSOLVENCY", /procédure collective.*déclarée/]] as const) {
+    it(`ajout : refus sur un dossier ${status}, nouveau dossier à créer avec l'alerte de procédure`, async () => {
+      const { actor, mandant } = await setup();
+      const { dossierId } = await createDossier(actor, mandant.id);
+      await setStatus(dossierId, status);
+      const r = await addClaim(actor, dossierId, invoice(), NOW);
+      expect(r).toMatchObject({ status: "REFUSED", newDossier: true });
+      if (r.status === "REFUSED") {
+        expect(r.message).toMatch(/nouveau dossier/);
+        expect(r.message).toMatch(alert);
+      }
+      expect(await db.claim.count({ where: { dossierId } })).toBe(1);
+      expect(await eventsOf(dossierId, "ALERT")).toHaveLength(0);
+    });
+  }
+
+  it("ajout : refus quand la convention impose un dossier par facture", async () => {
+    const { actor, mandant } = await setup({ oneDossierPerClaim: true });
+    const { dossierId } = await createDossier(actor, mandant.id);
+    const r = await addClaim(actor, dossierId, invoice(), NOW);
+    expect(r).toMatchObject({ status: "REFUSED", newDossier: true });
+    if (r.status === "REFUSED") expect(r.message).toMatch(/un dossier par facture/);
+    expect(await db.claim.count({ where: { dossierId } })).toBe(1);
+  });
+
+  it("ajout alors qu'un autre dossier du débiteur est au judiciaire : accepté, alerte JUDICIAL_SEPARATE", async () => {
+    const { actor, mandant } = await setup();
+    const debtor = company();
+    const first = await createDossier(actor, mandant.id, debtor);
+    await setStatus(first.dossierId, "TO_JUDICIAL");
+    const second = await createDossier(actor, mandant.id, { ...debtor, existingDebtorId: first.debtorId });
+    await db.dossierEvent.deleteMany({ where: { dossierId: second.dossierId, type: "ALERT" } });
+    expect(await addClaim(actor, second.dossierId, invoice(), NOW)).toEqual({ status: "OK" });
+    expect((await eventsOf(second.dossierId, "ALERT")).map((e) => e.payload)).toEqual([{ code: "JUDICIAL_SEPARATE" }]);
+  });
+
   it("ajout : refus d'une facture déjà confiée, avec le dossier existant", async () => {
     const { actor, mandant } = await setup();
     const inv = invoice();

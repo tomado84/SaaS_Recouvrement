@@ -59,6 +59,13 @@ export type AttachmentDecision =
   | { kind: "CHOOSE_DOSSIER"; dossiers: { id: string; status: DossierStatus }[]; alerts: AttachmentAlert[] }
   | { kind: "NEW"; conventionIds: string[]; alerts: AttachmentAlert[] }; // >1 id = le gestionnaire choisit
 
+export const ALERT_LABELS: Record<AttachmentAlert, string> = {
+  INSOLVENCY_DECLARE: "Débiteur en procédure collective : cette créance doit aussi être déclarée.",
+  JUDICIAL_SEPARATE: "Un dossier de ce débiteur est au judiciaire : nouveau dossier séparé.",
+  RENEGOTIATE: "Promesse ou échéancier en cours : à renégocier avec le débiteur.",
+  DISPUTE_OPEN: "Litige en cours sur ce dossier.",
+};
+
 /** Alertes d'un rattachement à un dossier de ce statut. */
 export function alertsForStatus(status: DossierStatus): AttachmentAlert[] {
   if (status === "PROMISED" || status === "PAYMENT_PLAN") return ["RENEGOTIATE"];
@@ -66,16 +73,22 @@ export function alertsForStatus(status: DossierStatus): AttachmentAlert[] {
   return [];
 }
 
-const mergeAlerts = (lists: AttachmentAlert[][]): AttachmentAlert[] => [...new Set(lists.flat())];
+export const mergeAlerts = (lists: AttachmentAlert[][]): AttachmentAlert[] => [...new Set(lists.flat())];
+
+/** Alertes de procédure : valent pour toute nouvelle créance du débiteur, rattachée ou non (§2). */
+export function procedureAlertsFor(dossiers: { status: DossierStatus }[]): AttachmentAlert[] {
+  const open = dossiers.filter((d) => !isClosed(d.status));
+  const alerts: AttachmentAlert[] = [];
+  if (open.some((d) => d.status === "INSOLVENCY")) alerts.push("INSOLVENCY_DECLARE");
+  if (open.some((d) => d.status === "TO_JUDICIAL")) alerts.push("JUDICIAL_SEPARATE");
+  return alerts;
+}
 
 export function decideAttachment(dossiers: DossierLite[], applicable: ConventionLite[]): AttachmentDecision {
   if (applicable.length === 0) return { kind: "REJECT", reason: "NO_CONVENTION" };
 
   const open = dossiers.filter((d) => !isClosed(d.status));
-  // Alertes de procédure : valent pour toute nouvelle créance du débiteur, rattachée ou non (§2).
-  const procedureAlerts: AttachmentAlert[] = [];
-  if (open.some((d) => d.status === "INSOLVENCY")) procedureAlerts.push("INSOLVENCY_DECLARE");
-  if (open.some((d) => d.status === "TO_JUDICIAL")) procedureAlerts.push("JUDICIAL_SEPARATE");
+  const procedureAlerts = procedureAlertsFor(open);
 
   const byId = new Map(applicable.map((c) => [c.id, c]));
   const attachable = open

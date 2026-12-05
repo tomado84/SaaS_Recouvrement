@@ -1,15 +1,10 @@
 // Libellés français partagés par la saisie et la fiche dossier. Pur (ni db, ni server-only, ni
 // « use client ») : importable par les composants serveur et client, et testable.
-import type { AttachmentAlert } from "@/lib/domain/dossier-grouping";
+import { ALERT_LABELS, type AttachmentAlert } from "@/lib/domain/dossier-grouping";
 import { STATUS_LABELS, type DossierStatus } from "@/lib/domain/dossier-status";
 import { formatEUR } from "@/lib/domain/money";
 
-export const ALERT_LABELS: Record<AttachmentAlert, string> = {
-  INSOLVENCY_DECLARE: "Débiteur en procédure collective : cette créance doit aussi être déclarée.",
-  JUDICIAL_SEPARATE: "Un dossier de ce débiteur est au judiciaire : nouveau dossier séparé.",
-  RENEGOTIATE: "Promesse ou échéancier en cours : à renégocier avec le débiteur.",
-  DISPUTE_OPEN: "Litige en cours sur ce dossier.",
-};
+export { ALERT_LABELS };
 
 export const alertLabel = (code: unknown): string =>
   typeof code === "string" && code in ALERT_LABELS ? ALERT_LABELS[code as AttachmentAlert] : `Alerte ${String(code)}`;

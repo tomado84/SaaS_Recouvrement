@@ -3,8 +3,15 @@ import { Prisma } from "@/generated/prisma/client";
 import { normalizeEmail } from "@/lib/domain/auth-rules";
 import { editPolicy, isEngaged } from "@/lib/domain/completeness";
 import { validateClaimEntry, type ClaimEntry, type DebtorEntry } from "@/lib/domain/dossier-entry-schema";
-import { alertsForStatus, applicableConventions, type AttachmentAlert } from "@/lib/domain/dossier-grouping";
-import { isClosed } from "@/lib/domain/dossier-status";
+import {
+  ALERT_LABELS,
+  alertsForStatus,
+  applicableConventions,
+  decideAttachment,
+  mergeAlerts,
+  procedureAlertsFor,
+} from "@/lib/domain/dossier-grouping";
+import { isClosed, STATUS_LABELS } from "@/lib/domain/dossier-status";
 import { formatEUR } from "@/lib/domain/money";
 import {
   formatDateOnly,
@@ -148,12 +155,30 @@ export async function addClaim(actor: EntryActor, dossierId: string, claim: Clai
       where: { id: dossier.conventionId, organizationId },
       select: { id: true, validFrom: true, validTo: true, debtorScope: true, oneDossierPerClaim: true },
     });
+    const toNewDossier = (reason: string, notes = ""): EditResult =>
+      ({ status: "REFUSED", message: `${reason} : créez un nouveau dossier pour cette facture.${notes}`, newDossier: true });
+    // Même motif que la complétude : la date d'abord, puis le type de débiteur.
+    if (applicableConventions([{ ...convention, debtorScope: "MIXED" }], entrustedAt, debtorType).length === 0)
+      return toNewDossier(`La convention de ce dossier ne s'applique pas à une créance prise en charge le ${formatDateOnly(entrustedAt)}`);
     if (applicableConventions([convention], entrustedAt, debtorType).length === 0)
-      return {
-        status: "REFUSED",
-        message: `La convention de ce dossier ne s'applique pas à une créance prise en charge le ${formatDateOnly(entrustedAt)} : créez un nouveau dossier pour cette facture.`,
-        newDossier: true,
-      };
+      return toNewDossier("La convention de ce dossier ne couvre pas ce type de débiteur (entreprise / particulier)");
+
+    // Règle de regroupement de la saisie (§2), appliquée au seul dossier courant : il doit pouvoir
+    // recevoir la facture (ni judiciaire, ni procédure collective, ni convention « un dossier par facture »).
+    const siblings = await tx.dossier.findMany({
+      where: { organizationId, mandantId, debtorId: dossier.debtorId }, select: { status: true }, orderBy: { id: "asc" },
+    });
+    const procedure = procedureAlertsFor(siblings);
+    const decision = decideAttachment(
+      [{ id: dossier.id, status: dossier.status, conventionId: dossier.conventionId, openedAt: dossier.openedAt }],
+      [convention],
+    );
+    if (decision.kind !== "ATTACH") {
+      const why = convention.oneDossierPerClaim
+        ? "La convention de ce dossier impose un dossier par facture"
+        : `Un dossier « ${STATUS_LABELS[dossier.status]} » ne reçoit plus de nouvelle créance`;
+      return toNewDossier(why, procedure.map((code) => ` ${ALERT_LABELS[code]}`).join(""));
+    }
 
     const duplicate = await entrustedRefusal(tx, organizationId, mandantId, invoiceKey!);
     if (duplicate) return duplicate;
@@ -169,13 +194,8 @@ export async function addClaim(actor: EntryActor, dossierId: string, claim: Clai
     const cents = entryCents(claim);
     await tx.claimLine.createMany({ data: claim.lines.map((l, i) => ({ claimId: created.id, component: l.component, amount: cents[i] })) });
     await userEvent(tx, actor, dossierId, "CLAIM_ADDED", { invoiceRef, reason: "ATTACHED" });
-    // Mêmes alertes qu'un rattachement à la saisie (§2) ; l'ajout n'est pas refusé pour autant (§7.5).
-    const siblings = await tx.dossier.findMany({
-      where: { organizationId, mandantId, debtorId: dossier.debtorId }, select: { status: true }, orderBy: { id: "asc" },
-    });
-    const alerts: AttachmentAlert[] = [...alertsForStatus(dossier.status)];
-    if (siblings.some((d) => d.status === "INSOLVENCY") && !alerts.includes("INSOLVENCY_DECLARE")) alerts.push("INSOLVENCY_DECLARE");
-    for (const code of alerts) await userEvent(tx, actor, dossierId, "ALERT", { code });
+    // Mêmes alertes qu'un rattachement à la saisie (§2) : statut du dossier, puis procédures du débiteur.
+    for (const code of mergeAlerts([alertsForStatus(dossier.status), procedure])) await userEvent(tx, actor, dossierId, "ALERT", { code });
     await syncCompleteness(tx, organizationId, dossierId, now);
     return OK;
   });
