@@ -107,6 +107,7 @@ Avant le sprint paiements :
 
 Avant toute base réelle :
 - La migration ne dédoublonne pas les SIREN d'un même mandant avant la contrainte d'unicité ; débiteurs hérités rattachés à deux mandants (données de démo seulement).
+- Reprise de `Dossier.engagedAt` (migration `20261205120000_dossier_engaged_at`) : un dossier déjà passé en relance puis revenu Prêt / Incomplet (ancien contournement I1) reste non engagé (la reprise par événement ne vise que ON_HOLD) ; un dossier clos sans relance reçoit `engagedAt = openedAt` (date fausse). À corriger par une migration complémentaire avant une reprise de données réelles.
 
 Petits points :
 - Page « Modifier le débiteur » : pas de contrôle d'instantané (dernière écriture gagne) ; pas de garde service quand tous les dossiers du débiteur sont clôturés.
