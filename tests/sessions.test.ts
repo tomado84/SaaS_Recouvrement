@@ -12,7 +12,7 @@ import {
   revokeSessionByToken,
 } from "@/lib/server/auth/sessions";
 import { logSecurityEvent } from "@/lib/server/auth/security-events";
-import { requireOrg } from "@/lib/server/tenant";
+import { defaultOrgSlug, requireOrg } from "@/lib/server/tenant";
 import { cleanupTestData, createTestOrg, createTestUser } from "./helpers/factories";
 
 // Cookie de requête simulé et redirect/notFound observables, pour tester requireOrg hors de Next.
@@ -218,6 +218,25 @@ describe.skipIf(!hasDb)("sessions en base", () => {
       expect(ctx.user.id).toBe(user.id);
       expect(ctx.role).toBe("ADMIN");
       expect(ctx.can("org.members")).toBe(true);
+    });
+
+    it("defaultOrgSlug : ignore les agences supprimées, ordre stable par nom", async () => {
+      const { user } = await createTestUser();
+      const suffix = Math.random().toString(36).slice(2, 8);
+      const mk = (name: string, deleted = false) =>
+        db.organization.create({
+          data: { name, slug: `test-${name.toLowerCase().replace(/\W/g, "")}-${suffix}`, ...(deleted && { deletedAt: new Date() }) },
+        });
+      const deleted = await mk(`Aaa supprimée ${suffix}`, true);
+      const b = await mk(`Bbb ${suffix}`);
+      const c = await mk(`Ccc ${suffix}`);
+      for (const org of [c, deleted, b]) {
+        await db.membership.create({ data: { userId: user.id, organizationId: org.id, role: "AGENT" } });
+      }
+      for (let i = 0; i < 3; i++) expect(await defaultOrgSlug(user.id)).toBe(b.slug);
+      const alone = await createTestUser();
+      await db.membership.create({ data: { userId: alone.user.id, organizationId: deleted.id, role: "AGENT" } });
+      expect(await defaultOrgSlug(alone.user.id)).toBeNull();
     });
 
     it("session 2FA validée mais agence d'un autre → notFound", async () => {
