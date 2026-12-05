@@ -63,6 +63,12 @@ export async function checkCredentials(
   }
 
   await resetRateLimit(emailKey);
+  if (user.totpEnabledAt === null) {
+    // Nouvelle connexion d'un compte sans 2FA : un secret en attente (affiché lors d'une connexion
+    // précédente, peut-être par un tiers qui connaît le mot de passe) est abandonné. Il n'est réutilisé
+    // qu'à l'intérieur d'une même connexion (rechargement de la page d'enrôlement).
+    await db.user.updateMany({ where: { id: user.id, totpEnabledAt: null }, data: { totpSecretEnc: null, totpLastStep: null } });
+  }
   await logSecurityEvent("LOGIN_SUCCESS", { userId: user.id, meta });
   return { ok: true, userId: user.id, needsEnrollment: user.totpEnabledAt === null };
 }
@@ -167,18 +173,27 @@ export async function verifySecondFactor(
 
 /**
  * Démarre l'enrôlement : génère un secret, le stocke chiffré (`totpEnabledAt` reste null tant que
- * l'utilisateur n'a pas confirmé un code). Refusé si la 2FA est déjà activée : sinon, connaître le
- * mot de passe suffirait à enregistrer un nouvel authentificateur et à contourner la 2FA.
+ * l'utilisateur n'a pas confirmé un code). Un secret déjà en attente est réutilisé : recharger la page
+ * après avoir scanné le QR code ne doit pas rendre l'application d'authentification inutilisable.
+ * Refusé si la 2FA est déjà activée : sinon, connaître le mot de passe suffirait à enregistrer un
+ * nouvel authentificateur et à contourner la 2FA.
  */
 export async function beginEnrollment(userId: string): Promise<{ secret: string; qrDataUrl: string; uri: string }> {
   const user = await db.user.findUnique({ where: { id: userId }, select: { email: true, disabledAt: true } });
   if (!user || user.disabledAt) throw new Error("Compte introuvable");
-  const secret = generateTotpSecret();
-  const updated = await db.user.updateMany({
-    where: { id: userId, totpEnabledAt: null },
-    data: { totpSecretEnc: encrypt(secret), totpLastStep: null },
+  // Écriture conditionnelle (aucun secret en attente) : deux onglets ouverts en même temps finissent
+  // par afficher le même secret.
+  const fresh = generateTotpSecret();
+  const created = await db.user.updateMany({
+    where: { id: userId, totpEnabledAt: null, totpSecretEnc: null },
+    data: { totpSecretEnc: encrypt(fresh), totpLastStep: null },
   });
-  if (updated.count !== 1) throw new Error("La double authentification est déjà activée");
+  let secret = fresh;
+  if (created.count !== 1) {
+    const current = await db.user.findUnique({ where: { id: userId }, select: { totpEnabledAt: true, totpSecretEnc: true } });
+    if (!current || current.totpEnabledAt || !current.totpSecretEnc) throw new Error("La double authentification est déjà activée");
+    secret = decrypt(current.totpSecretEnc);
+  }
   const uri = totpUri(secret, user.email);
   return { secret, qrDataUrl: await totpQrDataUrl(uri), uri };
 }
