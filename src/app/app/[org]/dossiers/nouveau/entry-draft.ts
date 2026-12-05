@@ -35,14 +35,17 @@ export const conventionLabel = (c: ConventionOption) =>
 
 // Champs en chaînes, tels que saisis. Emails et téléphones : plusieurs valeurs séparées par des virgules.
 // `base` : le débiteur retenu tel qu'il a été chargé, envoyé avec la saisie (debtorBase).
+// `typed` : la saisie d'avant « Oui, c'est lui », restaurée si le débiteur retenu est ensuite écarté.
 export type DebtorDraft = {
   existingDebtorId?: string;
   base?: DebtorBase;
+  typed?: DebtorFieldsDraft;
   type: DebtorType;
   name: string; siren: string; clientRef: string;
   emails: string; phones: string;
   addressLine1: string; addressLine2: string; postalCode: string; city: string; country: string;
 };
+export type DebtorFieldsDraft = Omit<DebtorDraft, "existingDebtorId" | "base" | "typed">;
 export type LineDraft = { key: string; component: ClaimComponent; amount: string };
 export type InvoiceDraft = {
   key: string;
@@ -108,6 +111,39 @@ export type EntryAction =
   | { type: "addLine"; index: number }
   | { type: "removeLine"; index: number; line: number };
 
+/** Champs du débiteur, sans débiteur retenu. */
+function fieldsOf(d: DebtorDraft): DebtorFieldsDraft {
+  const fields = { ...d };
+  delete fields.existingDebtorId;
+  delete fields.base;
+  delete fields.typed;
+  return fields;
+}
+
+/**
+ * Brouillon après « Oui, c'est lui » : coordonnées du débiteur connu. Le code client saisi complète
+ * un débiteur qui n'en a pas (enregistré comme une modification) ; s'il en a déjà un, il est gardé
+ * (la proposition l'annonce, et le serveur applique la même règle).
+ */
+function retainedFields(typed: DebtorFieldsDraft, base: DebtorBase): DebtorFieldsDraft {
+  const known = debtorToDraft(base);
+  const typedRef = typed.clientRef.trim();
+  return { ...known, clientRef: known.clientRef.trim() === "" && typedRef !== "" ? typedRef : known.clientRef };
+}
+
+/**
+ * Débiteur retenu écarté (« Non » ou retour) : la saisie d'avant « Oui » revient, sauf pour les
+ * champs que le gestionnaire a corrigés depuis.
+ */
+function releaseDebtor(d: DebtorDraft): DebtorDraft {
+  const current = fieldsOf(d);
+  if (d.typed === undefined || d.base === undefined) return current;
+  const atYes = retainedFields(d.typed, d.base);
+  const out: Record<string, unknown> = { ...current };
+  for (const k of Object.keys(current) as (keyof DebtorFieldsDraft)[]) if (current[k] === atYes[k]) out[k] = d.typed[k];
+  return out as DebtorFieldsDraft;
+}
+
 const clearChoices = (inv: InvoiceDraft): InvoiceDraft => ({ ...inv, chosenConventionId: undefined, chosenDossierId: undefined });
 const mapAt = <T,>(xs: T[], i: number, f: (x: T) => T) => xs.map((x, j) => (j === i ? f(x) : x));
 
@@ -117,7 +153,7 @@ export function entryReducer(draft: EntryDraft, action: EntryAction): EntryDraft
       // Le débiteur retenu, les refus et les choix appartiennent au mandant précédent.
       return {
         ...draft, mandantId: action.mandantId, declinedDebtorIds: [],
-        debtor: { ...draft.debtor, existingDebtorId: undefined, base: undefined },
+        debtor: fieldsOf(draft.debtor),
         invoices: draft.invoices.map(clearChoices),
       };
     case "setDebtor": {
@@ -130,12 +166,13 @@ export function entryReducer(draft: EntryDraft, action: EntryAction): EntryDraft
     }
     case "useExistingDebtor": {
       const base = debtorBaseOf(action.base);
-      // Le code client saisi complète un débiteur qui n'en a pas (enregistré comme une modification) ;
-      // s'il en a déjà un, il est gardé (la proposition l'annonce).
-      const typedRef = draft.debtor.clientRef.trim();
-      const known = debtorToDraft(base);
-      const clientRef = known.clientRef.trim() === "" && typedRef !== "" ? typedRef : known.clientRef;
-      return { ...draft, debtor: { ...known, clientRef, existingDebtorId: action.debtorId, base }, invoices: draft.invoices.map(clearChoices) };
+      // Saisie d'origine conservée si un débiteur était déjà retenu (changement de proposition).
+      const typed = draft.debtor.typed ?? fieldsOf(draft.debtor);
+      return {
+        ...draft,
+        debtor: { ...retainedFields(typed, base), existingDebtorId: action.debtorId, base, typed },
+        invoices: draft.invoices.map(clearChoices),
+      };
     }
     case "rebaseDebtor": {
       // Coordonnées modifiées par ailleurs : un champ que le gestionnaire n'a pas touché prend la
@@ -149,16 +186,16 @@ export function entryReducer(draft: EntryDraft, action: EntryAction): EntryDraft
       for (const k of Object.keys(fresh) as (keyof typeof fresh)[]) {
         if (draft.debtor[k] !== before[k]) (merged as Record<string, unknown>)[k] = draft.debtor[k];
       }
-      return { ...draft, debtor: { ...merged, existingDebtorId, base } };
+      return { ...draft, debtor: { ...merged, existingDebtorId, base, typed: draft.debtor.typed } };
     }
     case "clearExistingDebtor":
-      return { ...draft, debtor: { ...draft.debtor, existingDebtorId: undefined, base: undefined }, invoices: draft.invoices.map(clearChoices) };
+      return { ...draft, debtor: releaseDebtor(draft.debtor), invoices: draft.invoices.map(clearChoices) };
     case "declineDebtor": {
       const declinedDebtorIds = draft.declinedDebtorIds.includes(action.debtorId)
         ? draft.declinedDebtorIds : [...draft.declinedDebtorIds, action.debtorId];
       const wasRetained = draft.debtor.existingDebtorId === action.debtorId;
       return wasRetained
-        ? { ...draft, declinedDebtorIds, debtor: { ...draft.debtor, existingDebtorId: undefined, base: undefined }, invoices: draft.invoices.map(clearChoices) }
+        ? { ...draft, declinedDebtorIds, debtor: releaseDebtor(draft.debtor), invoices: draft.invoices.map(clearChoices) }
         : { ...draft, declinedDebtorIds };
     }
     case "setInvoice":

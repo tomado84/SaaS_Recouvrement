@@ -99,6 +99,20 @@ describe("entryReducer", () => {
     expect(otherRef.debtor.clientRef).toBe("C-01");
   });
 
+  it("« Oui » puis « Non » : la saisie d'avant « Oui » revient, sauf les champs corrigés entre-temps", () => {
+    const typed = entryReducer(filledDraft(), { type: "setDebtor", patch: { clientRef: "C-99" } });
+    let d = entryReducer(typed, { type: "useExistingDebtor", debtorId: "d1", base: KNOWN });
+    expect(d.debtor.clientRef).toBe("C-01");
+    d = entryReducer(d, { type: "setDebtor", patch: { phones: "0601020304" } });
+    const no = entryReducer(d, { type: "declineDebtor", debtorId: "d1" });
+    expect(no.debtor.existingDebtorId).toBeUndefined();
+    expect(no.debtor.clientRef).toBe("C-99");
+    expect(no.debtor.name).toBe("Société Test");
+    expect(no.debtor.phones).toBe("0601020304");
+    const cleared = entryReducer(d, { type: "clearExistingDebtor" });
+    expect(cleared.debtor.clientRef).toBe("C-99");
+  });
+
   it("ajoute et retire factures et lignes sans jamais descendre sous une", () => {
     let d = entryReducer(emptyDraft(TODAY), { type: "addInvoice", today: TODAY });
     expect(d.invoices).toHaveLength(2);
