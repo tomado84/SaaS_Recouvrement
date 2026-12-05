@@ -32,12 +32,18 @@ export function getMailConfig(): { from: string; brevoApiKey?: string } {
 
 /**
  * Nombre de proxys de confiance devant l'application (répartiteur de charge, CDN) : détermine quel
- * élément de `X-Forwarded-For` croire (voir `clientIpFromForwardedFor`). Absente ou vide : 0, l'en-tête
- * est ignoré et l'IP du client reste inconnue.
+ * élément de `X-Forwarded-For` croire (voir `clientIpFromForwardedFor`). Hors production, absente ou
+ * vide : 0, l'en-tête est ignoré et l'IP du client reste inconnue. En production, la valeur doit être
+ * écrite explicitement (0 compris) : un oubli désactiverait sans bruit les limites par IP.
  */
 export function getTrustedProxyHops(): number {
   const raw = process.env.TRUSTED_PROXY_HOPS?.trim();
-  if (!raw) return 0;
+  if (!raw) {
+    if (IS_PRODUCTION()) {
+      throw new Error("TRUSTED_PROXY_HOPS manquante en production (nombre de proxys de confiance, 0 si aucun)");
+    }
+    return 0;
+  }
   if (!/^\d{1,2}$/.test(raw)) {
     throw new Error("TRUSTED_PROXY_HOPS invalide : nombre entier de proxys de confiance attendu (0 ou plus)");
   }
