@@ -599,6 +599,25 @@ describe.skipIf(!hasDb)("saisie de dossier", () => {
     expect(p3.debtorProposals.map((p) => ({ clientRefDiffers: p.clientRefDiffers, clientRef: p.clientRef }))).toEqual([{ clientRefDiffers: true, clientRef: "C-2" }]);
   });
 
+  it("débiteur confirmé qui a déjà un code client : un autre code saisi est refusé, jamais substitué", async () => {
+    const { actor, mandant } = await setup();
+    const known = company({ clientRef: "C-1" });
+    const first = await okResult(actor, entry(mandant.id, known, [invoice()]));
+    const knownId = await debtorIdOf(first.dossiers[0].dossierId);
+
+    const input = entry(mandant.id, { ...known, clientRef: "C-2", existingDebtorId: knownId }, [invoice()]);
+    const r = await previewAndCommit(actor, input);
+    expect(r.status).toBe("INVALID");
+    if (r.status === "OK") return;
+    expect(r.preview.debtorErrors.join()).toMatch(/a déjà le code client C-1/);
+    expect((await db.debtor.findUniqueOrThrow({ where: { id: knownId } })).clientRef).toBe("C-1");
+    // Vider le code ne l'efface pas non plus depuis la saisie.
+    const cleared = await previewDossierEntry(actor.organizationId, entry(mandant.id, { ...known, clientRef: "", existingDebtorId: knownId }, [invoice()]), NOW);
+    expect(cleared.debtorErrors.join()).toMatch(/a déjà le code client C-1/);
+    // Même code (casse et espaces près) : accepté.
+    await okResult(actor, entry(mandant.id, { ...known, clientRef: " c-1 ", existingDebtorId: knownId }, [invoice()]));
+  });
+
   it("numéro de dossier : année du jour de Paris (1er janvier 00 h 30 à Paris)", async () => {
     const { actor, mandant } = await setup();
     const newYear = new Date("2026-12-31T23:30:00.000Z"); // 2027-01-01 00:30 à Paris

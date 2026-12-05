@@ -207,6 +207,12 @@ async function computePreview(client: Tx, organizationId: string, input: Dossier
 
   const declined = input.declinedDebtorIds ?? [];
   const debtorErrors = await checkDebtor(client, organizationId, mandantId, fields, existing, dossiers, declined);
+  // Débiteur retenu qui a déjà un code client : la saisie ne le remplace ni ne l'efface (le brouillon
+  // garde l'existant après « Oui » ; un autre code reste modifiable depuis la page Débiteur).
+  if (existing?.clientRefKey != null && fields.clientRefKey !== existing.clientRefKey && debtorErrors.length === 0)
+    debtorErrors.push(
+      `Ce débiteur a déjà le code client ${existing.clientRef} : la saisie ne peut pas le remplacer. Remettez ce code, ou modifiez-le depuis la fiche du débiteur.`,
+    );
   // Débiteur proposé ni confirmé (existingDebtorId) ni refusé : bloquant, sinon doublon silencieux.
   const unanswered = debtorProposals.filter((p) => !declined.includes(p.debtorId));
   if (unanswered.length > 0 && debtorErrors.length === 0)
