@@ -41,7 +41,8 @@ function activeWhere(now: Date) {
 
 /**
  * Réserve un essai sur la limite `invitationIp` (20 / heure), AVANT toute recherche du jeton :
- * à appeler à l'affichage de la page et à chaque action d'acceptation. IP inconnue → pas de limite.
+ * à appeler à chaque action d'acceptation (pas à l'affichage de la page : plusieurs personnes d'un
+ * même bureau ouvrent leur lien en même temps). IP inconnue → pas de limite.
  */
 export async function reserveInvitationAttempt(meta: ClientMeta): Promise<boolean> {
   if (!meta.ip) return true;
