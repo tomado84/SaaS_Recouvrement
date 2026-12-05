@@ -127,7 +127,12 @@ export function entryReducer(draft: EntryDraft, action: EntryAction): EntryDraft
     }
     case "useExistingDebtor": {
       const base = debtorBaseOf(action.base);
-      return { ...draft, debtor: { ...debtorToDraft(base), existingDebtorId: action.debtorId, base }, invoices: draft.invoices.map(clearChoices) };
+      // Le code client saisi complète un débiteur qui n'en a pas (enregistré comme une modification) ;
+      // s'il en a déjà un, il est gardé (la proposition l'annonce).
+      const typedRef = draft.debtor.clientRef.trim();
+      const known = debtorToDraft(base);
+      const clientRef = known.clientRef.trim() === "" && typedRef !== "" ? typedRef : known.clientRef;
+      return { ...draft, debtor: { ...known, clientRef, existingDebtorId: action.debtorId, base }, invoices: draft.invoices.map(clearChoices) };
     }
     case "rebaseDebtor": {
       // Coordonnées modifiées par ailleurs : un champ que le gestionnaire n'a pas touché prend la

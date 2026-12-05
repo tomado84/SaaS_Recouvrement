@@ -537,14 +537,18 @@ describe.skipIf(!hasDb)("saisie de dossier", () => {
     const refusedRef = await previewDossierEntry(actor.organizationId, { ...sameRef, declinedDebtorIds: [knownId] }, NOW);
     expect(refusedRef.debtorErrors).toEqual(["Ce code client appartient déjà au débiteur Garage Durand : corrigez le code client."]);
 
-    // SIREN déjà porté, code client différent : rien n'est proposé, donc rien à confirmer.
+    // SIREN déjà porté, code client inconnu : proposé par le SIREN (code client différent), à confirmer.
     const sameSiren = entry(mandant.id, company({ name: "Autre", siren: "552100554" }), [invoice()]);
     const p2 = await previewDossierEntry(actor.organizationId, sameSiren, NOW);
-    expect(p2.debtorProposals).toEqual([]);
-    expect(p2.debtorErrors).toEqual([
+    expect(p2.debtorProposals.map((p) => ({ debtorId: p.debtorId, rule: p.rule, clientRefDiffers: p.clientRefDiffers, clientRef: p.clientRef })))
+      .toEqual([{ debtorId: knownId, rule: "SIREN", clientRefDiffers: true, clientRef: known.clientRef }]);
+    expect(p2.debtorErrors).toEqual(["Ce SIREN appartient déjà au débiteur Garage Durand : confirmez-le ou corrigez le SIREN."]);
+    expect((await commitWithBase(actor, sameSiren, p2.fingerprint, NOW)).status).toBe("INVALID");
+    // Proposition refusée : le SIREN est alors bien erroné.
+    const p2b = await previewDossierEntry(actor.organizationId, { ...sameSiren, declinedDebtorIds: [knownId] }, NOW);
+    expect(p2b.debtorErrors).toEqual([
       `Ce SIREN appartient déjà au débiteur Garage Durand : corrigez le SIREN ou retrouvez ce débiteur par son code client (${known.clientRef}).`,
     ]);
-    expect((await commitWithBase(actor, sameSiren, p2.fingerprint, NOW)).status).toBe("INVALID");
 
     // Débiteur confirmé auquel on donne le code client d'un autre.
     const other = await okResult(actor, entry(mandant.id, company({ name: "Café Leroy" }), [invoice()]));
@@ -564,6 +568,35 @@ describe.skipIf(!hasDb)("saisie de dossier", () => {
     const self = entry(mandant.id, { ...known, existingDebtorId: knownId }, [invoice()]);
     expect((await previewDossierEntry(actor.organizationId, self, NOW)).debtorErrors).toEqual([]);
     expect(await db.debtor.count({ where: { mandantId: mandant.id } })).toBe(2);
+  });
+
+  it("particulier avec un code client inconnu : proposé par nom + contact, jamais rattaché d'office", async () => {
+    const { actor, mandant } = await setup();
+    const jean = (clientRef?: string): DebtorEntry => ({
+      type: "CONSUMER", name: "Jean Dupont", emails: ["jean@test.invalid"], phones: [], ...(clientRef !== undefined && { clientRef }),
+      address: { addressLine1: "5 rue Haute", addressLine2: null, postalCode: "69002", city: "Lyon", country: "FR" },
+    });
+    const first = await okResult(actor, entry(mandant.id, jean(), [invoice()]));
+    const knownId = await debtorIdOf(first.dossiers[0].dossierId);
+
+    // Nouveau contrat, code C-2 : proposition à confirmer, avec le code client signalé différent.
+    const probe = entry(mandant.id, jean("C-2"), [invoice()]);
+    const r = await previewAndCommit(actor, probe);
+    expect(r.status).toBe("INVALID");
+    if (r.status === "OK") return;
+    expect(r.preview.debtorProposals.map((p) => ({ debtorId: p.debtorId, rule: p.rule, clientRefDiffers: p.clientRefDiffers, clientRef: p.clientRef })))
+      .toEqual([{ debtorId: knownId, rule: "CONSUMER_CONTACT", clientRefDiffers: true, clientRef: null }]);
+    expect(await db.debtor.count({ where: { mandantId: mandant.id } })).toBe(1);
+
+    // Confirmée : la facture rejoint le dossier ouvert et le code saisi complète le débiteur.
+    const ok = await okResult(actor, { ...probe, debtor: { ...probe.debtor, existingDebtorId: knownId } });
+    expect(ok.dossiers[0]).toMatchObject({ dossierId: first.dossiers[0].dossierId, created: false });
+    expect(await db.debtor.findUniqueOrThrow({ where: { id: knownId } })).toMatchObject({ clientRef: "C-2", clientRefKey: "C-2" });
+    expect(await db.debtor.count({ where: { mandantId: mandant.id } })).toBe(1);
+
+    // Un autre code ensuite (C-3) : toujours proposé, l'existant (C-2) est annoncé.
+    const p3 = await previewDossierEntry(actor.organizationId, entry(mandant.id, jean("C-3"), [invoice()]), NOW);
+    expect(p3.debtorProposals.map((p) => ({ clientRefDiffers: p.clientRefDiffers, clientRef: p.clientRef }))).toEqual([{ clientRefDiffers: true, clientRef: "C-2" }]);
   });
 
   it("enregistre le pays du débiteur en majuscules", async () => {

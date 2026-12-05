@@ -35,15 +35,30 @@ describe("matchDebtor", () => {
   const cand = (id: string, over: Partial<DebtorKeys> = {}) => ({ id, ...keys(over) });
   it("code client : uniquement les candidats de même code", () => {
     const r = matchDebtor(keys({ clientRefKey: "K1" }), [cand("a", { clientRefKey: "K1" }), cand("b", { clientRefKey: "K2" }), cand("c")]);
-    expect(r).toEqual([{ debtorId: "a", rule: "CLIENT_REF" }]);
+    expect(r).toEqual([{ debtorId: "a", rule: "CLIENT_REF", clientRefDiffers: false }]);
   });
   it("code client prioritaire sur le SIREN", () => {
-    const r = matchDebtor(keys({ clientRefKey: "K1", siren: "123456789" }), [cand("a", { siren: "123456789" })]);
-    expect(r).toEqual([]);
+    const r = matchDebtor(keys({ clientRefKey: "K1", siren: "123456789" }), [cand("a", { clientRefKey: "K1" }), cand("b", { siren: "123456789" })]);
+    expect(r).toEqual([{ debtorId: "a", rule: "CLIENT_REF", clientRefDiffers: false }]);
+  });
+  it("code client inconnu : repli sur le SIREN, signalé comme code client différent", () => {
+    const r = matchDebtor(keys({ clientRefKey: "K9", siren: "123456789" }), [
+      cand("a", { siren: "123456789" }),
+      cand("b", { clientRefKey: "K2", siren: "987654321" }),
+    ]);
+    expect(r).toEqual([{ debtorId: "a", rule: "SIREN", clientRefDiffers: true }]);
+  });
+  it("code client inconnu, particulier : repli sur nom + contact commun, même type seulement", () => {
+    const probe = keys({ type: "CONSUMER", nameKey: "DUPONT JEAN", clientRefKey: "C-2", emailKeys: ["jean@x.fr"] });
+    const r = matchDebtor(probe, [
+      cand("a", { type: "CONSUMER", nameKey: "DUPONT JEAN", clientRefKey: "C-1", emailKeys: ["jean@x.fr"] }),
+      cand("b", { type: "COMPANY", nameKey: "DUPONT JEAN", emailKeys: ["jean@x.fr"] }),
+    ]);
+    expect(r).toEqual([{ debtorId: "a", rule: "CONSUMER_CONTACT", clientRefDiffers: true }]);
   });
   it("entreprise : même SIREN", () => {
     const r = matchDebtor(keys({ siren: "123456789" }), [cand("a", { siren: "123456789" }), cand("b", { siren: "987654321" })]);
-    expect(r).toEqual([{ debtorId: "a", rule: "SIREN" }]);
+    expect(r).toEqual([{ debtorId: "a", rule: "SIREN", clientRefDiffers: false }]);
   });
   it("nom seul ne suffit jamais, entreprise comprise", () => {
     expect(matchDebtor(keys(), [cand("a")])).toEqual([]);
@@ -56,7 +71,7 @@ describe("matchDebtor", () => {
       cand("b", { type: "CONSUMER", nameKey: "DUPONT JEAN", emailKeys: ["autre@x.fr"] }),
       cand("c", { type: "CONSUMER", nameKey: "MARTIN", emailKeys: ["a@x.fr"] }),
     ]);
-    expect(r).toEqual([{ debtorId: "a", rule: "CONSUMER_CONTACT" }]);
+    expect(r).toEqual([{ debtorId: "a", rule: "CONSUMER_CONTACT", clientRefDiffers: false }]);
   });
   it("particulier : téléphone ou adresse commun suffit", () => {
     const probe = keys({ type: "CONSUMER", nameKey: "N", phoneKeys: ["0601"], addressKey: "ADR" });

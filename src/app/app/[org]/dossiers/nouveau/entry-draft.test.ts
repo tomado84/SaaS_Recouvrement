@@ -81,6 +81,15 @@ describe("entryReducer", () => {
     expect(d.invoices[0].chosenConventionId).toBeUndefined();
   });
 
+  it("« Oui, c'est lui » : le code client saisi complète un débiteur qui n'en a pas, sinon l'existant est gardé", () => {
+    const typed = entryReducer(filledDraft(), { type: "setDebtor", patch: { clientRef: "C-99" } });
+    const noRef = entryReducer(typed, { type: "useExistingDebtor", debtorId: "d1", base: { ...KNOWN, clientRef: null } });
+    expect(noRef.debtor.clientRef).toBe("C-99");
+    expect(noRef.debtor.base?.clientRef).toBeNull(); // différence avec l'instantané : enregistrée
+    const otherRef = entryReducer(typed, { type: "useExistingDebtor", debtorId: "d1", base: KNOWN });
+    expect(otherRef.debtor.clientRef).toBe("C-01");
+  });
+
   it("ajoute et retire factures et lignes sans jamais descendre sous une", () => {
     let d = entryReducer(emptyDraft(TODAY), { type: "addInvoice", today: TODAY });
     expect(d.invoices).toHaveLength(2);

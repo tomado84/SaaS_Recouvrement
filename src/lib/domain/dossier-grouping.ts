@@ -24,25 +24,31 @@ export type DebtorKeys = {
 };
 export type DebtorMatchRule = "CLIENT_REF" | "SIREN" | "CONSUMER_CONTACT";
 
-/** Candidats correspondant au débiteur. Le nom seul ne suffit jamais (entreprise comprise). */
-export function matchDebtor(
-  probe: DebtorKeys,
-  candidates: (DebtorKeys & { id: string })[],
-): { debtorId: string; rule: DebtorMatchRule }[] {
-  const out = (rule: DebtorMatchRule, keep: (c: DebtorKeys) => boolean) =>
-    candidates.filter(keep).map((c) => ({ debtorId: c.id, rule }));
+export type DebtorMatch = { debtorId: string; rule: DebtorMatchRule; clientRefDiffers: boolean };
+
+/**
+ * Candidats correspondant au débiteur : toujours des propositions à confirmer. Le nom seul ne
+ * suffit jamais (entreprise comprise). Un code client saisi qui ne correspond à personne n'arrête
+ * pas la recherche : les règles suivantes (SIREN, nom + contact, même type seulement) s'appliquent,
+ * avec `clientRefDiffers` pour signaler que le débiteur proposé n'a pas ce code.
+ */
+export function matchDebtor(probe: DebtorKeys, candidates: (DebtorKeys & { id: string })[]): DebtorMatch[] {
+  const clientRefDiffers = probe.clientRefKey !== null;
+  const out = (rule: DebtorMatchRule, keep: (c: DebtorKeys) => boolean, differs = clientRefDiffers) =>
+    candidates.filter(keep).map((c) => ({ debtorId: c.id, rule, clientRefDiffers: differs }));
 
   if (probe.clientRefKey) {
     const ref = probe.clientRefKey;
-    return out("CLIENT_REF", (c) => c.clientRefKey === ref);
+    const byRef = out("CLIENT_REF", (c) => c.clientRefKey === ref, false);
+    if (byRef.length > 0) return byRef;
   }
   if (probe.type === "COMPANY" && probe.siren) {
     const siren = probe.siren;
-    return out("SIREN", (c) => c.siren === siren);
+    return out("SIREN", (c) => c.type === "COMPANY" && c.siren === siren);
   }
   if (probe.type === "CONSUMER") {
     return out("CONSUMER_CONTACT", (c) =>
-      c.nameKey === probe.nameKey &&
+      c.type === "CONSUMER" && c.nameKey === probe.nameKey &&
       (c.emailKeys.some((e) => probe.emailKeys.includes(e)) ||
         c.phoneKeys.some((p) => probe.phoneKeys.includes(p)) ||
         (probe.addressKey !== null && c.addressKey === probe.addressKey)));

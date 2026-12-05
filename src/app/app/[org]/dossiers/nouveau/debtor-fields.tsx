@@ -98,6 +98,13 @@ export function DebtorMatch({ entry }: { entry: EntryController }) {
         info?.proposals.map((p) => (
           <div key={p.debtorId} className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm">
             <p>Débiteur déjà connu chez ce mandant ? <strong>{p.name}</strong> ({RULE_LABELS[p.rule]})</p>
+            {p.clientRefDiffers && (
+              <p className="text-xs text-amber-900">
+                {p.clientRef === null
+                  ? `Code client différent : ce débiteur n’en a pas encore ; s’il s’agit bien de lui, le code saisi (${d.clientRef.trim()}) lui sera ajouté.`
+                  : `Code client différent : ce débiteur a le code ${p.clientRef}, qui sera conservé (le code saisi ${d.clientRef.trim()} ne sera pas enregistré).`}
+              </p>
+            )}
             {p.dossiers.length > 0 && (
               <p className="text-xs text-slate-600">
                 Dossiers : {p.dossiers.map((x) => `${x.reference} (${STATUS_LABELS[x.status]})`).join(", ")}

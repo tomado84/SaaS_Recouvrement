@@ -47,8 +47,12 @@ import { syncCompleteness } from "./sync";
 type Tx = Prisma.TransactionClient;
 
 export type EntryActor = { organizationId: string; userId: string };
+/**
+ * `clientRefDiffers` : un code client a été saisi et ce débiteur ne l'a pas (`clientRef` : le sien).
+ * À la confirmation, le code saisi complète un débiteur qui n'en a pas ; sinon l'existant est gardé.
+ */
 export type DebtorProposal = {
-  debtorId: string; rule: DebtorMatchRule; name: string;
+  debtorId: string; rule: DebtorMatchRule; name: string; clientRef: string | null; clientRefDiffers: boolean;
   dossiers: { id: string; reference: string; status: DossierStatus }[];
 };
 export type EntryPreview = {
@@ -146,7 +150,7 @@ export function stableStringify(value: unknown): string {
  */
 function fingerprintOf(debtorId: string | null, proposals: DebtorProposal[], debtorErrors: string[], plan: EntryPlan): string {
   const json = stableStringify({
-    debtorId, proposals: proposals.map((p) => ({ debtorId: p.debtorId, rule: p.rule })), debtorErrors, plan,
+    debtorId, proposals: proposals.map((p) => ({ debtorId: p.debtorId, rule: p.rule, clientRefDiffers: p.clientRefDiffers })), debtorErrors, plan,
   });
   return createHash("sha256").update(json).digest("hex");
 }
@@ -174,7 +178,8 @@ async function computePreview(client: Tx, organizationId: string, input: Dossier
     existing = await client.debtor.findFirst({ where: { id: input.debtor.existingDebtorId, organizationId, mandantId } });
     if (!existing) throw new ForbiddenError("Débiteur introuvable chez ce mandant.");
   } else {
-    // Règle 1 (code client) : tous types confondus, comme l'unicité en base. Sinon, même type seulement.
+    // Règle 1 (code client) : tous types confondus, comme l'unicité en base. Règles suivantes (aussi
+    // en repli d'un code client inconnu) : même type seulement, filtré par matchDebtor.
     const probe = keysOf(fields);
     const candidates = await client.debtor.findMany({
       where: { organizationId, mandantId, ...(probe.clientRefKey === null && { type: fields.type }) },
@@ -190,6 +195,7 @@ async function computePreview(client: Tx, organizationId: string, input: Dossier
     for (const m of matches) {
       debtorProposals.push({
         debtorId: m.debtorId, rule: m.rule, name: byId.get(m.debtorId)!.name,
+        clientRef: byId.get(m.debtorId)!.clientRef, clientRefDiffers: m.clientRefDiffers,
         dossiers: matchedDossiers.filter((d) => d.debtorId === m.debtorId).map((d) => ({ id: d.id, reference: d.reference, status: d.status })),
       });
     }
@@ -279,7 +285,8 @@ export async function checkDebtor(
       select: { id: true, name: true, clientRef: true, clientRefKey: true, siren: true },
       orderBy: { id: "asc" },
     });
-    // Mêmes règles que matchDebtor : le code client prime, le SIREN ne propose qu'en son absence.
+    // Mêmes règles que matchDebtor : le code client prime ; le SIREN propose quand le code client
+    // ne trouve personne (absent ou inconnu).
     const proposed = (id: string) => existing === null && !declined.includes(id);
     const byRef = others.find((o) => fields.clientRefKey !== null && o.clientRefKey === fields.clientRefKey);
     if (byRef)
@@ -288,7 +295,7 @@ export async function checkDebtor(
         : `Ce code client appartient déjà au débiteur ${byRef.name} : corrigez le code client.`);
     const bySiren = others.find((o) => fields.siren !== null && o.siren === fields.siren);
     if (bySiren) {
-      if (proposed(bySiren.id) && fields.clientRefKey === null)
+      if (proposed(bySiren.id) && byRef === undefined)
         errors.push(`Ce SIREN appartient déjà au débiteur ${bySiren.name} : confirmez-le ou corrigez le SIREN.`);
       else if (bySiren.clientRef !== null)
         errors.push(`Ce SIREN appartient déjà au débiteur ${bySiren.name} : corrigez le SIREN ou retrouvez ce débiteur par son code client (${bySiren.clientRef}).`);
