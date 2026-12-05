@@ -109,7 +109,15 @@ Avant toute base réelle :
 Petits points :
 - Page « Modifier le débiteur » : pas de contrôle d'instantané (dernière écriture gagne) ; pas de garde service quand tous les dossiers du débiteur sont clôturés.
 - Bandeau d'alertes jamais effacé (RENEGOTIATE reste après renégociation).
-- `addClaim` n'émet pas `JUDICIAL_SEPARATE` ; `todayInParis` repose sur le format `en-CA` (passer à `formatToParts`).
+- `todayInParis` repose sur le format `en-CA` (passer à `formatToParts`).
 - Téléphone « +33 (0)6… » mal normalisé ; ligne d'adresse sans lettres donne une clé « |75001 » (n'aboutit qu'à une proposition manquée).
 - Divers nettoyages : helpers exportés depuis `entry.ts`, `trimOrNull` dupliqué, audit des transitions (« from » lu hors transaction), `to` non validé par `z.enum`.
 
+
+## Vérification des sprints 1 et 2A (5 décembre 2026)
+
+Revue indépendante des deux sprints, corrections par sous-agents relues, contrôle au navigateur (2FA et enrôlement, saisie par l'assistant en largeur mobile, refus Équipe, isolation entre agences, formulaire mandant). 482 tests, typecheck, lint, build verts.
+- Sprint 2A : `Dossier.engagedAt` (un dossier passé en relance ne redevient jamais Prêt ni modifiable en entier), `addClaim` suit la règle de regroupement, code client inconnu → proposition par SIREN ou nom + contact, indemnité 40 € contrôlée côté serveur, pays ISO, année du numéro au jour de Paris, formulaires mandant, intitulés accessibles, ligne de créance sur mobile, pourcentages français, libellé d'import, bouton « Ajouter au dossier ».
+- Sprint 1 : `TRUSTED_PROXY_HOPS`, 72 octets, secret d'enrôlement lié à la session, révocations, purge `RateLimit`, session Postgres en UTC, etc. Ces commits auth ont été reportés (cherry-pick) sur `feat/phase1-securite-equipe` (worktree `../wt-sprint1`, non poussé, vérification `tsc`/tests à refaire là).
+- Mineurs différés : code client identique à la casse près réécrit avec un `DEBTOR_UPDATED` (requête forgée seulement) ; code client changé par un collègue pendant la saisie → erreur au lieu de CHANGED ; tests manquants (nouveau dossier prérempli avec code, rebase puis « Non ») ; pooler PgBouncer et `options=-c TimeZone` à vérifier chez Scaleway ; page d'enrôlement en 500 si la session devient invalide ; cookie de session sans préfixe `__Host-`.
+- À trancher par Tomas : une facture supprimée ou renumérotée avant relance redevient-elle saisissable (aujourd'hui oui) ?
