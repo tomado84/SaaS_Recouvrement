@@ -4,7 +4,12 @@ import { seedGuardError } from "../prisma/seed-guard";
 describe("garde du seed de démonstration", () => {
   it("autorise une base locale hors production", () => {
     expect(seedGuardError({ NODE_ENV: "development", DATABASE_URL: "postgresql://u:p@localhost:5432/recouvrement" })).toBeNull();
-    expect(seedGuardError({ DATABASE_URL: "postgresql://u:p@postgres:5432/recouvrement" })).toBeNull();
+    expect(seedGuardError({ DATABASE_URL: "postgresql://u:p@postgres:5432/recouvrement", CI: "true" })).toBeNull();
+  });
+
+  it("refuse le service « postgres » hors CI (préproduction en docker compose)", () => {
+    expect(seedGuardError({ DATABASE_URL: "postgresql://u:p@postgres:5432/recouvrement" })).toMatch(/base locale/);
+    expect(seedGuardError({ NODE_ENV: "development", DATABASE_URL: "postgresql://u:p@postgres:5432/recouvrement", CI: "false" })).toMatch(/base locale/);
   });
 
   it("refuse en production, même sur une base locale", () => {

@@ -76,14 +76,23 @@ export function describeTarget(envFile: string | null, env: NodeJS.ProcessEnv = 
   ];
 }
 
-/** Hôtes de base de données considérés comme locaux (poste de développement, service CI ou conteneur « postgres »). */
-const LOCAL_DB_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1", "postgres"]);
+/** Hôtes de base de données considérés comme locaux (poste de développement). */
+const LOCAL_DB_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+/**
+ * Service « postgres » d'un docker compose : local seulement en intégration continue (`CI=true`).
+ * En préproduction, le service de base porte souvent ce nom : il ne doit pas passer pour local.
+ */
+const CI_DB_HOST = "postgres";
 
 /** true si DATABASE_URL vise une base locale ; absente ou illisible → false (traitée comme distante). */
-export function isLocalDatabaseUrl(databaseUrl: string | undefined): boolean {
+export function isLocalDatabaseUrl(
+  databaseUrl: string | undefined,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
   if (!databaseUrl) return false;
   try {
-    return LOCAL_DB_HOSTS.has(new URL(databaseUrl).hostname.toLowerCase());
+    const host = new URL(databaseUrl).hostname.toLowerCase();
+    return LOCAL_DB_HOSTS.has(host) || (host === CI_DB_HOST && env.CI === "true");
   } catch {
     return false;
   }
@@ -95,7 +104,7 @@ export function isLocalDatabaseUrl(databaseUrl: string | undefined): boolean {
  */
 export function requireAppUrlIfRemote(argv: string[], env: Record<string, string | undefined> = process.env): void {
   if (env.APP_URL?.trim()) return;
-  if (argv.includes("--env") || !isLocalDatabaseUrl(env.DATABASE_URL)) {
+  if (argv.includes("--env") || !isLocalDatabaseUrl(env.DATABASE_URL, env)) {
     throw new AdminError(
       "APP_URL est obligatoire avec --env ou une base distante (sinon les liens envoyés pointeraient vers http://localhost:3000).",
     );
