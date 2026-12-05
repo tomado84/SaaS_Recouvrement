@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { updateMandantAction } from "@/app/actions/mandants";
-import { MandantContactFields, type MandantContactValues } from "../mandant-form";
+import { MandantContactFields, submitKeepingInput, type MandantContactValues } from "../mandant-form";
 
 /** « Modifier les coordonnées » d'un mandant ; la complétude de ses dossiers est recalculée par le serveur. */
 export function MandantContactForm({ orgSlug, mandantId, values }: { orgSlug: string; mandantId: string; values: MandantContactValues }) {
@@ -22,7 +22,7 @@ export function MandantContactForm({ orgSlug, mandantId, values }: { orgSlug: st
   };
 
   return (
-    <form action={submit} className="space-y-3">
+    <form onSubmit={submitKeepingInput(submit)} className="space-y-3">
       <MandantContactFields values={values} />
       {state.error && <p className="text-sm text-red-600" role="alert">{state.error}</p>}
       {state.ok && <p className="text-sm text-green-700" role="status">Coordonnées enregistrées.</p>}
