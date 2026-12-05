@@ -599,6 +599,16 @@ describe.skipIf(!hasDb)("saisie de dossier", () => {
     expect(p3.debtorProposals.map((p) => ({ clientRefDiffers: p.clientRefDiffers, clientRef: p.clientRef }))).toEqual([{ clientRefDiffers: true, clientRef: "C-2" }]);
   });
 
+  it("numéro de dossier : année du jour de Paris (1er janvier 00 h 30 à Paris)", async () => {
+    const { actor, mandant } = await setup();
+    const newYear = new Date("2026-12-31T23:30:00.000Z"); // 2027-01-01 00:30 à Paris
+    const input = entry(mandant.id, company(), [invoice()]);
+    const preview = await previewDossierEntry(actor.organizationId, input, newYear);
+    const r = await commitWithBase(actor, input, preview.fingerprint, newYear);
+    expect(r.status).toBe("OK");
+    if (r.status === "OK") expect(r.dossiers[0].reference).toMatch(/^DOS-2027-\d{5}$/);
+  });
+
   it("enregistre le pays du débiteur en majuscules", async () => {
     const { actor, mandant } = await setup();
     const r = await okResult(actor, entry(mandant.id, company({
