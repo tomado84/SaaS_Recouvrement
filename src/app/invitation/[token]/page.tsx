@@ -2,14 +2,9 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { logout } from "@/app/actions/auth";
 import { normalizeEmail } from "@/lib/domain/auth-rules";
-import {
-  INVITATION_INVALID,
-  INVITATION_TOO_MANY,
-  lookupInvitation,
-  reserveInvitationAttempt,
-} from "@/lib/server/auth/invitations";
+import { INVITATION_INVALID, lookupInvitation } from "@/lib/server/auth/invitations";
 import { db } from "@/lib/server/db";
-import { getClientMeta, readSession } from "@/lib/server/session";
+import { readSession } from "@/lib/server/session";
 import { JoinForm, NewAccountForm } from "./accept-form";
 
 const ROLE_LABELS: Record<string, string> = {
@@ -45,8 +40,8 @@ export default async function InvitationPage({ params }: PageProps<"/invitation/
   const { token } = await params;
   // readSession appelle connection() : rendu lié à la requête avant tout calcul de date.
   const session = await readSession();
-  // Limite par IP réservée AVANT la recherche du jeton.
-  if (!(await reserveInvitationAttempt(await getClientMeta()))) return <Message text={INVITATION_TOO_MANY} />;
+  // Pas de limite par IP à l'affichage (jeton de 256 bits) : une séance d'accueil depuis un même bureau
+  // ne doit pas épuiser la limite. Elle est réservée sur les actions d'acceptation.
   const invitation = await lookupInvitation(token);
   if (!invitation) return <Message text={INVITATION_INVALID} />;
 
