@@ -76,10 +76,11 @@ export function InvoiceCard({ entry, invoice: inv, index: i, lock }: { entry: In
             entry.apply({ type: "setLine", index: i, line: j, patch });
           return (
             <div key={line.key}>
-              <div className="flex items-start gap-2">
+              {/* Sur mobile, la composante occupe sa ligne et le montant passe dessous. */}
+              <div className="flex flex-wrap items-start gap-2 sm:flex-nowrap">
                 <select
-                  className="input w-auto"
-                  aria-label="Composante"
+                  className="input w-full sm:w-auto"
+                  aria-label={`Composante, ligne ${j + 1}`}
                   disabled={locked}
                   value={line.component}
                   onChange={(e) => setLine({ component: e.target.value as typeof line.component })}
@@ -87,8 +88,8 @@ export function InvoiceCard({ entry, invoice: inv, index: i, lock }: { entry: In
                   {options.map((c) => <option key={c} value={c}>{COMPONENT_LABELS[c]}</option>)}
                 </select>
                 <input
-                  className="input flex-1 text-right tabular-nums"
-                  aria-label="Montant en euros"
+                  className="input min-w-[7rem] flex-1 text-right tabular-nums"
+                  aria-label={`Montant en euros, ligne ${j + 1}`}
                   inputMode="decimal"
                   placeholder="1 234,56"
                   value={line.amount}

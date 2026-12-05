@@ -1,18 +1,25 @@
 "use client";
 
-import type { ChangeEvent, ReactNode } from "react";
+import { cloneElement, useId, type ChangeEvent, type ReactElement, type ReactNode } from "react";
 import { STATUS_LABELS } from "@/lib/domain/dossier-status";
 import type { DebtorDraft } from "./entry-draft";
 import type { EntryController } from "./entry-shell";
 
-/** Champ libellé avec son erreur en dessous (partagé par les blocs de saisie). */
-export function Field({ label, error, className, children }: { label: string; error?: string; className?: string; children: ReactNode }) {
+type FieldControl = ReactElement<{ id?: string; "aria-describedby"?: string; "aria-invalid"?: boolean }>;
+
+/**
+ * Champ libellé avec son erreur en dessous (partagé par les blocs de saisie) : l'intitulé est
+ * associé au champ (`htmlFor` / `id`), l'erreur lui est rattachée (`aria-describedby`).
+ */
+export function Field({ label, error, className, children }: { label: string; error?: string; className?: string; children: FieldControl }) {
+  const id = useId();
+  const errorId = `${id}-erreur`;
   return (
-    <label className={`block ${className ?? ""}`}>
-      <span className="label">{label}</span>
-      {children}
-      {error && <span className="mt-1 block text-xs text-red-600">{error}</span>}
-    </label>
+    <div className={`block ${className ?? ""}`}>
+      <label className="label" htmlFor={id}>{label}</label>
+      {cloneElement(children, { id, ...(error && { "aria-describedby": errorId, "aria-invalid": true }) })}
+      {error && <span id={errorId} className="mt-1 block text-xs text-red-600">{error}</span>}
+    </div>
   );
 }
 
