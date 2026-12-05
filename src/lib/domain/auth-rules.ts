@@ -2,7 +2,11 @@ import { COMMON_PASSWORDS } from "./common-passwords";
 import type { Role } from "./permissions";
 
 export const PASSWORD_MIN = 12;
-export const PASSWORD_MAX = 128;
+/**
+ * bcrypt n'utilise que les 72 premiers octets du mot de passe (le reste est ignoré sans erreur) :
+ * la limite est donc exprimée en octets UTF-8, un caractère accentué en comptant 2 ou plus.
+ */
+export const PASSWORD_MAX_BYTES = 72;
 
 export function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase();
@@ -19,8 +23,11 @@ export function checkPassword(
   if (password.length < PASSWORD_MIN) {
     return { ok: false, reason: `Le mot de passe doit contenir au moins ${PASSWORD_MIN} caractères.` };
   }
-  if (password.length > PASSWORD_MAX) {
-    return { ok: false, reason: `Le mot de passe ne doit pas dépasser ${PASSWORD_MAX} caractères.` };
+  if (new TextEncoder().encode(password).length > PASSWORD_MAX_BYTES) {
+    return {
+      ok: false,
+      reason: `Le mot de passe est trop long : ${PASSWORD_MAX_BYTES} caractères au plus (un caractère accentué compte double).`,
+    };
   }
   const local = normalizeEmail(email).split("@")[0] ?? "";
   const flatLocal = stripSeparators(local);
