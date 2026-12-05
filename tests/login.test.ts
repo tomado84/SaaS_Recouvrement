@@ -10,6 +10,7 @@ import {
   beginEnrollment,
   checkCredentials,
   confirmEnrollment,
+  enrollmentSecret,
   MFA_ALREADY_VERIFIED,
   regenerateBackupCodes,
   verifySecondFactor,
@@ -339,16 +340,23 @@ describe.skipIf(!hasDb)("connexion en deux étapes", () => {
   });
 
   describe("enrôlement", () => {
+    async function sessionOf(userId: string) {
+      return (await createSessionRecord(userId, {})).sessionId;
+    }
+
     it("confirmEnrollment avec un bon code : 10 codes renvoyés, 10 lignes hashées sans code en clair", async () => {
       const { user } = await createTestUser();
-      const { secret, qrDataUrl, uri } = await beginEnrollment(user.id);
+      const sid = await sessionOf(user.id);
+      const { secret, qrDataUrl, uri } = await beginEnrollment(user.id, sid);
       expect(qrDataUrl).toMatch(/^data:image\/png;base64,/);
       expect(uri).toContain(secret);
+      expect(secret).toMatch(/^[A-Z2-7]{32}$/);
+      // Rien n'est écrit tant que l'enrôlement n'est pas confirmé.
       const pending = await db.user.findUniqueOrThrow({ where: { id: user.id } });
       expect(pending.totpEnabledAt).toBeNull();
-      expect(pending.totpSecretEnc).not.toContain(secret);
+      expect(pending.totpSecretEnc).toBeNull();
 
-      const r = await confirmEnrollment(user.id, currentTotp(secret));
+      const r = await confirmEnrollment(user.id, sid, currentTotp(secret));
       expect(r.ok).toBe(true);
       if (!r.ok) return;
       expect(r.backupCodes).toHaveLength(10);
@@ -364,65 +372,94 @@ describe.skipIf(!hasDb)("connexion en deux étapes", () => {
       const enabled = await db.user.findUniqueOrThrow({ where: { id: user.id } });
       expect(enabled.totpEnabledAt).not.toBeNull();
       expect(enabled.totpLastStep).not.toBeNull();
+      expect(enabled.totpSecretEnc).not.toBeNull();
+      expect(enabled.totpSecretEnc).not.toContain(secret);
       expect(await events(user.id, "MFA_ENROLLED")).toBe(1);
       expect(await checkCredentials(user.email, "Cheval-Agrafe-Batterie-9", freshMeta())).toMatchObject({ ok: true, needsEnrollment: false });
+      // Le secret enregistré est bien celui affiché : la 2FA fonctionne ensuite avec lui.
+      const next = await sessionOf(user.id);
+      expect(await verifySecondFactor(next, user.id, currentTotp(secret, new Date(Date.now() + 30_000)), freshMeta())).toEqual({ ok: true });
     });
 
-    it("confirmEnrollment refuse un mauvais code ou l'absence d'enrôlement en cours", async () => {
+    it("confirmEnrollment refuse un mauvais code", async () => {
       const { user } = await createTestUser();
-      expect((await confirmEnrollment(user.id, "123456")).ok).toBe(false);
-      const { secret } = await beginEnrollment(user.id);
-      expect((await confirmEnrollment(user.id, wrongCode(secret))).ok).toBe(false);
+      const sid = await sessionOf(user.id);
+      const { secret } = await beginEnrollment(user.id, sid);
+      expect((await confirmEnrollment(user.id, sid, wrongCode(secret))).ok).toBe(false);
       expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).totpEnabledAt).toBeNull();
     });
 
-    it("beginEnrollment réutilise le secret en attente (rechargement de la page après le scan)", async () => {
+    it("même session : le secret est stable (rechargement, plusieurs onglets) et rien n'est écrit", async () => {
       const { user } = await createTestUser();
-      const first = await beginEnrollment(user.id);
-      const stored = (await db.user.findUniqueOrThrow({ where: { id: user.id } })).totpSecretEnc;
-      const second = await beginEnrollment(user.id);
-      expect(second.secret).toBe(first.secret);
-      expect(second.uri).toBe(first.uri);
-      expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).totpSecretEnc).toBe(stored);
-      expect((await confirmEnrollment(user.id, currentTotp(first.secret))).ok).toBe(true);
-    });
-
-    it("beginEnrollment en parallèle : un seul secret pour tous les onglets", async () => {
-      const { user } = await createTestUser();
-      const results = await Promise.all(Array.from({ length: 5 }, () => beginEnrollment(user.id)));
+      const sid = await sessionOf(user.id);
+      const results = await Promise.all(Array.from({ length: 5 }, () => beginEnrollment(user.id, sid)));
       expect(new Set(results.map((r) => r.secret)).size).toBe(1);
-      expect((await confirmEnrollment(user.id, currentTotp(results[0].secret))).ok).toBe(true);
-    });
-
-    it("une nouvelle connexion abandonne le secret en attente (affiché lors d'une connexion précédente)", async () => {
-      const { user, password } = await createTestUser();
-      const seenEarlier = await beginEnrollment(user.id);
-      expect(await checkCredentials(user.email, password, freshMeta())).toMatchObject({ ok: true, needsEnrollment: true });
       expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).totpSecretEnc).toBeNull();
-      const now = await beginEnrollment(user.id);
-      expect(now.secret).not.toBe(seenEarlier.secret);
-      expect((await confirmEnrollment(user.id, currentTotp(seenEarlier.secret))).ok).toBe(false);
-      // Un compte déjà protégé garde son secret.
-      const enrolled = await createTestUser({ withTotp: true });
-      await checkCredentials(enrolled.user.email, enrolled.password, freshMeta());
-      expect((await db.user.findUniqueOrThrow({ where: { id: enrolled.user.id } })).totpSecretEnc).toBe(enrolled.user.totpSecretEnc);
+      expect((await confirmEnrollment(user.id, sid, currentTotp(results[0].secret))).ok).toBe(true);
     });
 
-    it("après une réinitialisation de la 2FA (secret effacé), un nouveau secret est généré", async () => {
+    it("une seconde session (ouverte avant ou après) n'obtient pas le secret de la première", async () => {
       const { user } = await createTestUser();
-      const first = await beginEnrollment(user.id);
-      await db.user.update({ where: { id: user.id }, data: { totpSecretEnc: null } });
-      const second = await beginEnrollment(user.id);
-      expect(second.secret).not.toBe(first.secret);
+      const attacker = await sessionOf(user.id);
+      const holder = await sessionOf(user.id);
+      const holderSecret = (await beginEnrollment(user.id, holder)).secret;
+      const attackerSecret = (await beginEnrollment(user.id, attacker)).secret;
+      expect(attackerSecret).not.toBe(holderSecret);
+      // L'affichage par une autre session ne change pas le secret du titulaire.
+      expect((await beginEnrollment(user.id, holder)).secret).toBe(holderSecret);
+      const later = await sessionOf(user.id);
+      expect((await beginEnrollment(user.id, later)).secret).not.toBe(holderSecret);
+    });
+
+    it("confirmation depuis une autre session : le secret d'une autre session est refusé", async () => {
+      const { user } = await createTestUser();
+      const holder = await sessionOf(user.id);
+      const attacker = await sessionOf(user.id);
+      const holderSecret = (await beginEnrollment(user.id, holder)).secret;
+      expect(await confirmEnrollment(user.id, attacker, currentTotp(holderSecret))).toMatchObject({ ok: false });
+      expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).totpEnabledAt).toBeNull();
+      // Une session d'un autre utilisateur, révoquée ou déjà validée ne permet pas l'enrôlement.
+      const other = await createTestUser();
+      const foreign = await sessionOf(other.user.id);
+      expect(await confirmEnrollment(user.id, foreign, currentTotp(enrollmentSecret(user.id, foreign)))).toMatchObject({ ok: false });
+      await expect(beginEnrollment(user.id, foreign)).rejects.toThrow();
+      const revoked = await sessionOf(user.id);
+      await revokeSession(revoked);
+      expect(await confirmEnrollment(user.id, revoked, currentTotp(enrollmentSecret(user.id, revoked)))).toMatchObject({ ok: false });
+      await expect(beginEnrollment(user.id, revoked)).rejects.toThrow();
+      expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).totpEnabledAt).toBeNull();
+    });
+
+    it("à la confirmation, les autres sessions non validées du compte sont révoquées", async () => {
+      const { user } = await createTestUser();
+      const holder = await createSessionRecord(user.id, {});
+      const attacker = await createSessionRecord(user.id, {});
+      const other = await createTestUser();
+      const foreign = await createSessionRecord(other.user.id, {});
+      const { secret } = await beginEnrollment(user.id, holder.sessionId);
+      expect((await confirmEnrollment(user.id, holder.sessionId, currentTotp(secret))).ok).toBe(true);
+      expect(await findSession(attacker.token)).toBeNull();
+      expect(await findSession(holder.token)).not.toBeNull();
+      expect(await findSession(foreign.token)).not.toBeNull();
     });
 
     it("un compte dont la 2FA est déjà activée ne peut pas se ré-enrôler (contournement)", async () => {
       const { user, totpSecret } = await createTestUser({ withTotp: true });
-      await expect(beginEnrollment(user.id)).rejects.toThrow();
-      expect((await confirmEnrollment(user.id, currentTotp(totpSecret!))).ok).toBe(false);
+      const sid = await sessionOf(user.id);
+      await expect(beginEnrollment(user.id, sid)).rejects.toThrow();
+      expect((await confirmEnrollment(user.id, sid, currentTotp(enrollmentSecret(user.id, sid)))).ok).toBe(false);
+      expect((await confirmEnrollment(user.id, sid, currentTotp(totpSecret!))).ok).toBe(false);
       const row = await db.user.findUniqueOrThrow({ where: { id: user.id } });
       expect(row.totpSecretEnc).toBe(user.totpSecretEnc);
       expect(await db.backupCode.count({ where: { userId: user.id } })).toBe(0);
+    });
+
+    it("un ancien secret en attente (format précédent) est ignoré", async () => {
+      const { user } = await createTestUser();
+      await db.user.update({ where: { id: user.id }, data: { totpSecretEnc: "ancien.secret.attente" } });
+      const sid = await sessionOf(user.id);
+      const { secret } = await beginEnrollment(user.id, sid);
+      expect((await confirmEnrollment(user.id, sid, currentTotp(secret))).ok).toBe(true);
     });
   });
 

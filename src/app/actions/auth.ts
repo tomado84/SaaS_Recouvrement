@@ -68,7 +68,7 @@ export async function confirmEnroll(_prev: EnrollState, formData: FormData): Pro
   if (!session) redirect("/login");
   const code = CodeSchema.safeParse(formData.get("code"));
   if (!code.success) return { error: "Code invalide." };
-  const result = await confirmEnrollment(session.userId, code.data);
+  const result = await confirmEnrollment(session.userId, session.sessionId, code.data);
   if (!result.ok) return { error: result.error };
   // La session est renouvelée : l'ancien identifiant n'est plus valable après cet appel.
   if (!session.mfaVerified) {
