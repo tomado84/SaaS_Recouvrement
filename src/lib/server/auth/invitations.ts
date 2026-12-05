@@ -1,7 +1,7 @@
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { Prisma } from "@/generated/prisma/client";
-import { canManageRole, checkPassword, normalizeEmail } from "@/lib/domain/auth-rules";
+import { canManageRole, checkPassword, ipRateLimitKey, normalizeEmail } from "@/lib/domain/auth-rules";
 import type { Role } from "@/lib/domain/permissions";
 import { db } from "../db";
 import { generateToken, sha256 } from "../crypto";
@@ -46,7 +46,7 @@ function activeWhere(now: Date) {
 export async function reserveInvitationAttempt(meta: ClientMeta): Promise<boolean> {
   if (!meta.ip) return true;
   const [limit, windowSeconds] = LIMITS.invitationIp;
-  const { allowed } = await hitRateLimit(`invitation:ip:${meta.ip}`, limit, windowSeconds);
+  const { allowed } = await hitRateLimit(`invitation:ip:${ipRateLimitKey(meta.ip)}`, limit, windowSeconds);
   if (!allowed) await logSecurityEvent("RATE_LIMITED", { meta, metadata: { action: "invitation" } });
   return allowed;
 }

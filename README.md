@@ -48,10 +48,21 @@ Ouvrez http://localhost:3000 et connectez-vous avec `gestionnaire@demo.test` (ge
 | `APP_URL` | URL publique de l'application, utilisée dans les liens des emails (invitation, réinitialisation) |
 | `MAIL_FROM` | Expéditeur des emails |
 | `BREVO_API_KEY` | Clé API Brevo ; facultative hors production. Sans elle, les emails (liens d'invitation et de réinitialisation) sont affichés dans la console du serveur |
+| `TRUSTED_PROXY_HOPS` | Nombre de proxys de confiance devant l'application (entier, 0 par défaut) ; voir « Déploiement » |
 
-Ces variables sont vérifiées au démarrage du serveur (`src/instrumentation.ts`) : une `ENCRYPTION_KEY` absente ou qui n'est pas exactement 32 octets en base64 standard, ou, en production, une `APP_URL` ou une `BREVO_API_KEY` manquante, empêchent le démarrage.
+Ces variables sont vérifiées au démarrage du serveur (`src/instrumentation.ts`) : une `ENCRYPTION_KEY` absente ou qui n'est pas exactement 32 octets en base64 standard, ou, en production, une `APP_URL` ou une `BREVO_API_KEY` manquante, ou un `TRUSTED_PROXY_HOPS` qui n'est pas un entier, empêchent le démarrage.
 
-L'adresse IP du client (limitation des tentatives, journal de sécurité) est lue dans le premier élément de `X-Forwarded-For`, gardée seulement si elle a la forme d'une IPv4/IPv6. Le choix du proxy de confiance (quel élément croire derrière le load balancer) reste à configurer au déploiement : sans lui, l'en-tête est falsifiable.
+## Déploiement
+
+### Adresse IP du client (`TRUSTED_PROXY_HOPS`)
+
+L'adresse IP du client sert aux limites de tentatives par IP (connexion, mot de passe oublié, invitations) et au journal de sécurité. Elle est lue dans l'en-tête `X-Forwarded-For`, que chaque proxy complète en **ajoutant à la fin** l'adresse de son interlocuteur : les premiers éléments sont donc écrits par le client et falsifiables. `TRUSTED_PROXY_HOPS` indique combien de proxys de confiance se trouvent devant l'application ; l'adresse retenue est l'élément situé à cette position en partant de la fin.
+
+- `0` (valeur par défaut, développement) : l'en-tête est ignoré. L'IP est inconnue : pas de limite par IP (les limites par email et par compte restent actives), pas d'IP dans le journal.
+- `1` : un répartiteur de charge devant l'application (cas habituel) ; le dernier élément est retenu.
+- `2` : par exemple un CDN puis un répartiteur de charge ; l'avant-dernier élément est retenu.
+
+Une valeur trop grande permet à un client de choisir son IP ; une valeur trop petite fait compter tous les clients sous l'IP du proxy. Les adresses IPv6 sont regroupées par préfixe /64 dans les clés de limitation.
 
 ## Administration
 

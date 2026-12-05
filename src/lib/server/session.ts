@@ -1,7 +1,8 @@
 import "server-only";
 import { cookies, headers } from "next/headers";
 import { connection } from "next/server";
-import { normalizeIp } from "@/lib/domain/auth-rules";
+import { clientIpFromForwardedFor } from "@/lib/domain/auth-rules";
+import { getTrustedProxyHops } from "./env";
 import {
   createSessionRecord,
   findSession,
@@ -33,7 +34,7 @@ async function setCookie(token: string) {
 
 export async function getClientMeta(): Promise<ClientMeta> {
   const h = await headers();
-  const ip = normalizeIp(h.get("x-forwarded-for"));
+  const ip = clientIpFromForwardedFor(h.get("x-forwarded-for"), getTrustedProxyHops());
   const userAgent = h.get("user-agent") || undefined;
   return { ip, userAgent };
 }

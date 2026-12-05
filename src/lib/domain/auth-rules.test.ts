@@ -5,7 +5,9 @@ import {
   generateBackupCodes,
   normalizeBackupCode,
   normalizeEmail,
-  normalizeIp,
+  clientIpFromForwardedFor,
+  ipRateLimitKey,
+  parseIp,
   safeNextPath,
   wouldLeaveNoOwner,
 } from "./auth-rules";
@@ -97,20 +99,73 @@ describe("safeNextPath", () => {
   });
 });
 
-describe("normalizeIp", () => {
-  it("garde le premier élément de X-Forwarded-For, sans espaces", () => {
-    expect(normalizeIp(" 203.0.113.7 , 10.0.0.1")).toBe("203.0.113.7");
-    expect(normalizeIp("2001:db8::1")).toBe("2001:db8::1");
-    expect(normalizeIp("::ffff:192.0.2.128")).toBe("::ffff:192.0.2.128");
+describe("parseIp", () => {
+  it("garde une IPv4 ou une IPv6, sans espaces", () => {
+    expect(parseIp(" 203.0.113.7 ")).toBe("203.0.113.7");
+    expect(parseIp("2001:db8::1")).toBe("2001:db8::1");
+    expect(parseIp("::ffff:192.0.2.128")).toBe("::ffff:192.0.2.128");
+    expect(parseIp("::1")).toBe("::1");
+    expect(parseIp("1:2:3:4:5:6:7:8")).toBe("1:2:3:4:5:6:7:8");
   });
 
   it("rejette une valeur absente, vide ou qui n'a pas la forme d'une adresse IP", () => {
-    for (const raw of [null, undefined, "", " , 10.0.0.1", "unknown", "evil.example", "1.2.3.4<script>", "1.2.3", "1.2.3.4.5", "abc"]) {
-      expect(normalizeIp(raw), String(raw)).toBeUndefined();
-    }
+    const bad = [null, undefined, "", " ", "unknown", "evil.example", "1.2.3.4<script>", "1.2.3", "1.2.3.4.5", "abc",
+      "256.1.1.1", "1:2:3:4:5:6:7:8:9", "1::2::3", ":1", "12345::1", "::ffff:1.2.3.999", "[2001:db8::1]:443"];
+    for (const raw of bad) expect(parseIp(raw), String(raw)).toBeUndefined();
   });
 
   it("rejette une valeur de plus de 45 caractères", () => {
-    expect(normalizeIp("1:".repeat(23) + "1")).toBeUndefined();
+    expect(parseIp("1:".repeat(23) + "1")).toBeUndefined();
+  });
+});
+
+describe("clientIpFromForwardedFor", () => {
+  it("0 proxy de confiance (défaut) : l'en-tête est ignoré", () => {
+    expect(clientIpFromForwardedFor("203.0.113.7", 0)).toBeUndefined();
+    expect(clientIpFromForwardedFor("198.51.100.1, 203.0.113.7", 0)).toBeUndefined();
+  });
+
+  it("1 proxy : le dernier élément (ajouté par le proxy), pas celui fourni par le client", () => {
+    expect(clientIpFromForwardedFor("6.6.6.6, 203.0.113.7", 1)).toBe("203.0.113.7");
+    expect(clientIpFromForwardedFor("203.0.113.7", 1)).toBe("203.0.113.7");
+    expect(clientIpFromForwardedFor(" 2001:db8::1 ", 1)).toBe("2001:db8::1");
+  });
+
+  it("2 proxys : l'avant-dernier élément", () => {
+    expect(clientIpFromForwardedFor("6.6.6.6, 203.0.113.7, 10.0.0.2", 2)).toBe("203.0.113.7");
+  });
+
+  it("chaîne plus courte que le nombre de proxys, en-tête absent ou élément invalide : IP inconnue", () => {
+    expect(clientIpFromForwardedFor("203.0.113.7", 2)).toBeUndefined();
+    expect(clientIpFromForwardedFor(null, 1)).toBeUndefined();
+    expect(clientIpFromForwardedFor(undefined, 1)).toBeUndefined();
+    expect(clientIpFromForwardedFor("", 1)).toBeUndefined();
+    expect(clientIpFromForwardedFor("203.0.113.7, unknown", 1)).toBeUndefined();
+    expect(clientIpFromForwardedFor("203.0.113.7, ", 1)).toBeUndefined();
+  });
+
+  it("nombre de proxys invalide : IP inconnue", () => {
+    expect(clientIpFromForwardedFor("203.0.113.7", -1)).toBeUndefined();
+    expect(clientIpFromForwardedFor("203.0.113.7", 1.5)).toBeUndefined();
+    expect(clientIpFromForwardedFor("203.0.113.7", Number.NaN)).toBeUndefined();
+  });
+});
+
+describe("ipRateLimitKey", () => {
+  it("IPv4 telle quelle", () => {
+    expect(ipRateLimitKey("203.0.113.7")).toBe("203.0.113.7");
+  });
+
+  it("IPv6 agrégée au préfixe /64", () => {
+    expect(ipRateLimitKey("2001:db8:1:2:aaaa:bbbb:cccc:dddd")).toBe("2001:db8:1:2::/64");
+    expect(ipRateLimitKey("2001:0DB8:0001:0002::1")).toBe("2001:db8:1:2::/64");
+    expect(ipRateLimitKey("2001:db8::1")).toBe("2001:db8:0:0::/64");
+    expect(ipRateLimitKey("2001:db8::ffff")).toBe(ipRateLimitKey("2001:db8::1"));
+    expect(ipRateLimitKey("2001:db8:0:1::1")).not.toBe(ipRateLimitKey("2001:db8::1"));
+  });
+
+  it("IPv4 encapsulée dans une IPv6 : même clé que l'IPv4", () => {
+    expect(ipRateLimitKey("::ffff:192.0.2.128")).toBe("192.0.2.128");
+    expect(ipRateLimitKey("::ffff:c000:280")).toBe("192.0.2.128");
   });
 });

@@ -97,17 +97,77 @@ export function normalizeBackupCode(input: string): string {
 }
 
 const IP_MAX = 45;
-const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
-const IPV6_RE = /^[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*$/;
+const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const HEXTET_RE = /^[0-9A-Fa-f]{1,4}$/;
+
+/** Octets d'une IPv4 en notation décimale pointée (chaque octet de 0 à 255), sinon null. */
+function parseIpv4(s: string): number[] | null {
+  const m = IPV4_RE.exec(s);
+  if (!m) return null;
+  const bytes = m.slice(1).map(Number);
+  return bytes.every((b) => b <= 255) ? bytes : null;
+}
+
+/** Les 8 groupes de 16 bits d'une IPv6 (« :: » et IPv4 finale acceptés), sinon null. */
+function parseIpv6(s: string): number[] | null {
+  if (!s.includes(":")) return null;
+  let head = s;
+  const tail: number[] = [];
+  const lastColon = s.lastIndexOf(":");
+  const last = s.slice(lastColon + 1);
+  if (last.includes(".")) {
+    const v4 = parseIpv4(last);
+    if (!v4) return null;
+    tail.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+    head = s.slice(0, lastColon + 1);
+    if (!head.endsWith("::")) head = head.slice(0, -1);
+  }
+  const halves = head.split("::");
+  if (halves.length > 2) return null;
+  const groups = (part: string) => (part === "" ? [] : part.split(":"));
+  const left = groups(halves[0]);
+  const right = halves.length === 2 ? groups(halves[1]) : [];
+  if (![...left, ...right].every((g) => HEXTET_RE.test(g))) return null;
+  const explicit = left.length + right.length + tail.length;
+  if (halves.length === 2 ? explicit > 7 : explicit !== 8) return null;
+  const zeros = Array<number>(8 - explicit).fill(0);
+  return [...left.map((g) => parseInt(g, 16)), ...zeros, ...right.map((g) => parseInt(g, 16)), ...tail];
+}
+
+/** Une adresse IP seule (IPv4 ou IPv6, 45 caractères au plus), sans espaces autour ; sinon `undefined`. */
+export function parseIp(raw: string | null | undefined): string | undefined {
+  const value = raw?.trim();
+  if (!value || value.length > IP_MAX) return undefined;
+  return parseIpv4(value) || parseIpv6(value) ? value : undefined;
+}
 
 /**
- * Adresse IP du client à partir de l'en-tête X-Forwarded-For : premier élément, sans espaces, gardé
- * seulement s'il a la forme d'une IPv4 ou d'une IPv6 (caractères permis, 45 caractères au plus) ;
- * sinon `undefined` (pas de limite par IP, pas d'IP journalisée). Contrôle de forme uniquement : le
- * choix du proxy de confiance (quel élément de la chaîne croire) reste à configurer au déploiement.
+ * Adresse IP du client lue dans `X-Forwarded-For`, en tenant compte du nombre de proxys de confiance
+ * (`TRUSTED_PROXY_HOPS`). Chaque proxy AJOUTE l'adresse de son interlocuteur en fin de chaîne : les
+ * éléments de tête sont donc sous le contrôle du client. Avec N proxys de confiance, l'adresse fiable
+ * est le N-ième élément en partant de la fin (le dernier quand N = 1). Avec 0 (valeur par défaut),
+ * l'en-tête est ignoré : IP inconnue (pas de limite par IP, pas d'IP journalisée). Chaîne trop courte
+ * ou élément qui n'a pas la forme d'une IP : `undefined`.
  */
-export function normalizeIp(raw: string | null | undefined): string | undefined {
-  const first = raw?.split(",")[0]?.trim();
-  if (!first || first.length > IP_MAX) return undefined;
-  return IPV4_RE.test(first) || IPV6_RE.test(first) ? first : undefined;
+export function clientIpFromForwardedFor(header: string | null | undefined, trustedHops: number): string | undefined {
+  if (!header || !Number.isInteger(trustedHops) || trustedHops <= 0) return undefined;
+  const parts = header.split(",");
+  if (parts.length < trustedHops) return undefined;
+  return parseIp(parts[parts.length - trustedHops]);
+}
+
+/**
+ * Partie « IP » d'une clé de limitation : l'IPv4 telle quelle (y compris une IPv4 encapsulée
+ * « ::ffff:a.b.c.d ») ; une IPv6 est agrégée à son préfixe /64 (un abonné dispose en général d'un /64
+ * entier : sans agrégation, il changerait d'adresse à chaque essai).
+ */
+export function ipRateLimitKey(ip: string): string {
+  const v4 = parseIpv4(ip);
+  if (v4) return v4.join(".");
+  const g = parseIpv6(ip);
+  if (!g) return ip;
+  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) {
+    return [g[6] >> 8, g[6] & 0xff, g[7] >> 8, g[7] & 0xff].join(".");
+  }
+  return `${g.slice(0, 4).map((x) => x.toString(16)).join(":")}::/64`;
 }

@@ -1,5 +1,5 @@
 import bcrypt from "bcryptjs";
-import { checkPassword, normalizeEmail } from "@/lib/domain/auth-rules";
+import { checkPassword, ipRateLimitKey, normalizeEmail } from "@/lib/domain/auth-rules";
 import { db } from "../db";
 import { generateToken, sha256 } from "../crypto";
 import { getAppUrl } from "../env";
@@ -55,7 +55,7 @@ export async function requestPasswordReset(
   });
   if (meta.ip) {
     const [ipLimit, ipWindow] = LIMITS.resetIp;
-    const byIp = await hitRateLimit(`reset:ip:${meta.ip}`, ipLimit, ipWindow, now);
+    const byIp = await hitRateLimit(`reset:ip:${ipRateLimitKey(meta.ip)}`, ipLimit, ipWindow, now);
     if (!byIp.allowed) return rateLimited("ip");
   }
   const [emailLimit, emailWindow] = LIMITS.resetEmail;
