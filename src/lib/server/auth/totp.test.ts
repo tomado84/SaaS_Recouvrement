@@ -74,6 +74,22 @@ describe("totp", () => {
     expect(uri).toContain("issuer=Mandato");
   });
 
+  it("totpUri : le libellé (email) est encodé, la requête reste intacte", () => {
+    for (const email of ["jean+test@exemple.fr", "élodie.dupont@exemple.fr", "a&b?c#d/e@exemple.fr"]) {
+      const uri = totpUri(SECRET, email);
+      const url = new URL(uri);
+      expect(url.protocol).toBe("otpauth:");
+      const label = url.pathname.replace(/^\/\//, "").replace(/^\//, "");
+      expect(label.startsWith("Mandato:")).toBe(true);
+      expect(decodeURIComponent(label.slice("Mandato:".length)), email).toBe(email);
+      expect(url.searchParams.get("secret")).toBe(SECRET);
+      expect(url.searchParams.get("issuer")).toBe("Mandato");
+      expect([...url.searchParams.keys()].sort()).toEqual(["issuer", "secret"]);
+    }
+    // « + » encodé (sinon lu comme une espace) et « @ » encodé.
+    expect(totpUri(SECRET, "jean+test@exemple.fr")).toContain("Mandato:jean%2Btest%40exemple.fr?");
+  });
+
   it("totpQrDataUrl", async () => {
     expect(await totpQrDataUrl(totpUri(SECRET, "a@b.fr"))).toMatch(
       /^data:image\/png;base64,/,
