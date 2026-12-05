@@ -10,6 +10,7 @@ beforeEach(() => {
   vi.stubEnv("APP_URL", "http://localhost:3000");
   vi.stubEnv("BREVO_API_KEY", "");
   vi.stubEnv("NODE_ENV", "test");
+  vi.stubEnv("TRUSTED_PROXY_HOPS", "");
 });
 
 afterEach(() => {
@@ -40,6 +41,17 @@ describe("instrumentation : contrôle de l'environnement au démarrage", () => {
     await expect(register()).rejects.toThrow("APP_URL manquante en production");
     vi.stubEnv("APP_URL", "https://app.exemple.fr");
     await expect(register()).resolves.toBeUndefined();
+  });
+
+  it("TRUSTED_PROXY_HOPS : entier positif ou nul, absent accepté (0)", async () => {
+    for (const ok of ["", "0", "1", "2"]) {
+      vi.stubEnv("TRUSTED_PROXY_HOPS", ok);
+      await expect(register(), ok).resolves.toBeUndefined();
+    }
+    for (const bad of ["-1", "1.5", "un", "1 2", "999"]) {
+      vi.stubEnv("TRUSTED_PROXY_HOPS", bad);
+      await expect(register(), bad).rejects.toThrow("TRUSTED_PROXY_HOPS invalide");
+    }
   });
 
   it("ne contrôle rien hors du runtime Node.js ni pendant next build", async () => {

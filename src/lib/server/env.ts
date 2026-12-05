@@ -31,6 +31,20 @@ export function getMailConfig(): { from: string; brevoApiKey?: string } {
 }
 
 /**
+ * Nombre de proxys de confiance devant l'application (répartiteur de charge, CDN) : détermine quel
+ * élément de `X-Forwarded-For` croire (voir `clientIpFromForwardedFor`). Absente ou vide : 0, l'en-tête
+ * est ignoré et l'IP du client reste inconnue.
+ */
+export function getTrustedProxyHops(): number {
+  const raw = process.env.TRUSTED_PROXY_HOPS?.trim();
+  if (!raw) return 0;
+  if (!/^\d{1,2}$/.test(raw)) {
+    throw new Error("TRUSTED_PROXY_HOPS invalide : nombre entier de proxys de confiance attendu (0 ou plus)");
+  }
+  return Number(raw);
+}
+
+/**
  * Contrôle au démarrage du serveur (`src/instrumentation.ts`) : une configuration invalide arrête le
  * démarrage au lieu d'échouer à la première connexion ou au premier email.
  */
@@ -38,4 +52,5 @@ export function validateServerEnv(): void {
   getEncryptionKey();
   getAppUrl();
   getMailConfig();
+  getTrustedProxyHops();
 }

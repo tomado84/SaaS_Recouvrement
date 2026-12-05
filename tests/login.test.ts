@@ -46,6 +46,8 @@ function wrongCode(secret: string): string {
   }
 }
 
+const randomHex = () => Math.floor(Math.random() * 0xffff).toString(16);
+
 async function events(userId: string, type: string) {
   return db.securityEvent.count({ where: { userId, type } });
 }
@@ -134,6 +136,21 @@ describe.skipIf(!hasDb)("connexion en deux étapes", () => {
       const r = await checkCredentials(user.email, password, meta);
       expect(r.ok).toBe(false);
       if (!r.ok) expect(r.error).toContain("Trop de tentatives");
+    });
+
+    it("IPv6 : les adresses d'un même /64 partagent le compteur par IP", async () => {
+      const { user, password } = await createTestUser();
+      const prefix = `2001:db8:${randomHex()}:${randomHex()}`;
+      const key = `login:ip:${prefix}::/64`;
+      const [limit, window] = LIMITS.loginIp;
+      try {
+        for (let i = 0; i < limit; i++) await hitRateLimit(key, limit, window);
+        const r = await checkCredentials(user.email, password, { ip: `${prefix}:1:2:3:4`, userAgent: "vitest" });
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error).toContain("Trop de tentatives");
+      } finally {
+        await db.rateLimit.deleteMany({ where: { key } });
+      }
     });
   });
 

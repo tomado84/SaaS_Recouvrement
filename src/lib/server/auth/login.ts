@@ -2,7 +2,7 @@ import bcrypt from "bcryptjs";
 import { db } from "../db";
 import { decrypt, encrypt, sha256 } from "../crypto";
 import { mfaLockedEmail, sendMail } from "../mail";
-import { generateBackupCodes, normalizeBackupCode, normalizeEmail } from "@/lib/domain/auth-rules";
+import { generateBackupCodes, ipRateLimitKey, normalizeBackupCode, normalizeEmail } from "@/lib/domain/auth-rules";
 import { hitRateLimit, LIMITS, resetRateLimit } from "./rate-limit";
 import { logSecurityEvent } from "./security-events";
 import { revokeSession, type ClientMeta } from "./sessions";
@@ -32,7 +32,7 @@ export async function checkCredentials(
 ): Promise<{ ok: true; userId: string; needsEnrollment: boolean } | { ok: false; error: string }> {
   const normalized = normalizeEmail(email);
   const emailKey = `login:email:${normalized}`;
-  const ipKey = meta.ip ? `login:ip:${meta.ip}` : null;
+  const ipKey = meta.ip ? `login:ip:${ipRateLimitKey(meta.ip)}` : null;
   const [emailLimit, emailWindow] = LIMITS.loginEmail;
   const [ipLimit, ipWindow] = LIMITS.loginIp;
 
