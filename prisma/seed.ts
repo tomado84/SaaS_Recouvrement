@@ -4,9 +4,9 @@
  */
 import "dotenv/config";
 import bcrypt from "bcryptjs";
-import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient, type ClaimComponent, type DossierStatus } from "../src/generated/prisma/client";
 import { encrypt } from "../src/lib/server/crypto";
+import { createPgAdapter } from "../src/lib/server/pg-adapter";
 import { currentTotp } from "../src/lib/server/auth/totp";
 import { DEMO_TOTP_SECRET } from "./demo-constants";
 import { seedGuardError } from "./seed-guard";
@@ -19,7 +19,7 @@ if (guard) {
   process.exit(1);
 }
 
-const db = new PrismaClient({ adapter: new PrismaPg(process.env.DATABASE_URL!) });
+const db = new PrismaClient({ adapter: createPgAdapter() });
 
 let seed = 42;
 const rand = () => ((seed = (seed * 1664525 + 1013904223) % 2 ** 32) / 2 ** 32);
