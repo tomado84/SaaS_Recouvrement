@@ -24,9 +24,23 @@ describe("checkPassword", () => {
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.reason).toContain("12 caractères");
   });
-  it("refuse plus de 128 caractères", () => {
-    expect(checkPassword("a1B-".repeat(33), "a@x.fr").ok).toBe(false);
-    expect(checkPassword("x".repeat(129), "a@x.fr").ok).toBe(false);
+  it("limites de longueur : 11 refusé, 12 accepté", () => {
+    expect(checkPassword("Zq7-Wk2-Pv9", "a@x.fr").ok).toBe(false);
+    expect(checkPassword("Zq7-Wk2-Pv9x", "a@x.fr")).toEqual({ ok: true });
+  });
+  it("au plus 72 octets UTF-8 (limite de bcrypt) : 72 accepté, 73, 128 et 129 refusés", () => {
+    const base = "Zq7-Wk2-Pv9x";
+    const ofLength = (n: number) => base.repeat(11).slice(0, n);
+    expect(checkPassword(ofLength(72), "a@x.fr")).toEqual({ ok: true });
+    for (const n of [73, 128, 129]) {
+      const r = checkPassword(ofLength(n), "a@x.fr");
+      expect(r.ok, String(n)).toBe(false);
+      if (!r.ok) expect(r.reason).toContain("72 caractères au plus");
+    }
+  });
+  it("un caractère accentué compte pour 2 octets", () => {
+    expect(checkPassword(`${"é".repeat(30)}Zq7-Wk2-Pv9x`, "a@x.fr")).toEqual({ ok: true }); // 60 + 12 = 72 octets
+    expect(checkPassword(`${"é".repeat(31)}Zq7-Wk2-Pv9x`, "a@x.fr").ok).toBe(false); // 74 octets, 43 caractères
   });
   it("refuse un mot de passe courant", () => {
     expect(checkPassword("motdepasse123", "a@x.fr").ok).toBe(false);

@@ -154,6 +154,12 @@ describe.skipIf(!hasDb)("connexion en deux étapes", () => {
       }
     });
 
+    it("compte existant avec un mot de passe de plus de 72 octets : la connexion fonctionne toujours", async () => {
+      const long = "Phrase-de-passe-tres-longue-".repeat(4); // 112 caractères, créé avant la limite
+      const { user } = await createTestUser({ password: long });
+      expect(await checkCredentials(user.email, long, freshMeta())).toMatchObject({ ok: true });
+    });
+
     it("une IP déjà bloquée n'entame pas le compteur de l'email visé (clé IP vérifiée d'abord)", async () => {
       const { user, password } = await createTestUser();
       const meta = freshMeta();
