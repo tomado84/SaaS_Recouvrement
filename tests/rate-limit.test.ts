@@ -1,11 +1,12 @@
 import "dotenv/config";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { randomBytes } from "node:crypto";
 import { db } from "@/lib/server/db";
 import {
   LIMITS,
   hitRateLimit,
   isRateLimited,
+  PURGE_AFTER_MS,
   purgeExpiredRateLimits,
   resetRateLimit,
 } from "@/lib/server/auth/rate-limit";
@@ -65,15 +66,51 @@ describe.skipIf(!hasDb)("rate-limit", () => {
     expect((await hitRateLimit(key, 5, 900)).allowed).toBe(true);
   });
 
-  it("purgeExpiredRateLimits supprime les lignes de plus de 24 h seulement", async () => {
+  it("purgeExpiredRateLimits supprime les lignes de plus de 2 h seulement (à la milliseconde près)", async () => {
     const old = newKey();
+    const justOld = newKey();
+    const edge = newKey();
     const recent = newKey();
     const base = new Date();
-    await hitRateLimit(old, 5, 900, new Date(base.getTime() - 25 * 3600_000));
+    await hitRateLimit(old, 5, 900, new Date(base.getTime() - 3 * 3600_000));
+    await hitRateLimit(justOld, 5, 900, new Date(base.getTime() - PURGE_AFTER_MS - 1));
+    await hitRateLimit(edge, 5, 900, new Date(base.getTime() - PURGE_AFTER_MS));
     await hitRateLimit(recent, 5, 900, new Date(base.getTime() - 3600_000));
     await purgeExpiredRateLimits(base);
-    const rows = await db.$queryRaw<{ key: string }[]>`SELECT "key" FROM "RateLimit" WHERE "key" IN (${old}, ${recent})`;
-    expect(rows.map((r) => r.key)).toEqual([recent]);
+    const rows = await db.$queryRaw<{ key: string }[]>`SELECT "key" FROM "RateLimit" WHERE "key" IN (${old}, ${justOld}, ${edge}, ${recent})`;
+    expect(rows.map((r) => r.key).sort()).toEqual([edge, recent].sort());
+  });
+
+  it("la purge (2 h) ne supprime jamais une fenêtre encore en cours", () => {
+    const longest = Math.max(...Object.values(LIMITS).map(([, w]) => w));
+    expect(PURGE_AFTER_MS).toBe(2 * 3600_000);
+    expect(PURGE_AFTER_MS).toBeGreaterThanOrEqual(longest * 1000);
+  });
+
+  it("l'heure stockée est l'UTC de l'instant passé (aller-retour exact)", async () => {
+    const key = newKey();
+    const at = new Date(Date.UTC(2026, 0, 15, 23, 30, 45, 123));
+    await hitRateLimit(key, 5, 900, at);
+    const row = await db.rateLimit.findUniqueOrThrow({ where: { key } });
+    expect(row.windowStart.toISOString()).toBe(at.toISOString());
+    const text = await db.$queryRaw<{ t: string }[]>`SELECT "windowStart"::text AS t FROM "RateLimit" WHERE "key" = ${key}`;
+    expect(text[0].t).toBe("2026-01-15 23:30:45.123");
+  });
+
+  it("un échec de la purge est journalisé (console.error) sans faire échouer la tentative", async () => {
+    const random = vi.spyOn(Math, "random").mockReturnValue(0);
+    const exec = vi.spyOn(db, "$executeRaw").mockRejectedValue(new Error("purge en échec"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const r = await hitRateLimit(newKey(), 5, 900);
+      expect(r.allowed).toBe(true);
+      expect(exec).toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(expect.stringContaining("purge"), expect.any(Error));
+    } finally {
+      random.mockRestore();
+      exec.mockRestore();
+      error.mockRestore();
+    }
   });
 
   it("expose les limites prévues", () => {

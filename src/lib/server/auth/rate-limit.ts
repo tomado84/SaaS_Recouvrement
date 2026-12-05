@@ -9,13 +9,21 @@ export const LIMITS = {
   invitationIp: [20, 3600],
 } as const;
 
-const PURGE_AFTER_MS = 24 * 3600 * 1000;
+/** Deux fois la plus longue fenêtre (1 h) : une ligne plus ancienne ne compte plus pour aucune limite. */
+export const PURGE_AFTER_MS = 2 * 3600 * 1000;
 const PURGE_PROBABILITY = 1 / 100;
 
-/** Supprime les lignes dont la fenêtre a démarré il y a plus de 24 h. */
+/*
+ * Dates des requêtes SQL brutes : l'adaptateur pg transmet un Date sous forme de texte en UTC SANS
+ * fuseau (« 2026-12-05 10:00:00.000 »). La colonne est un `timestamp` sans fuseau qui contient de
+ * l'UTC : le paramètre est donc typé explicitement `::timestamp(3)`, jamais `timestamptz` (qui
+ * l'interpréterait dans le fuseau de la session PostgreSQL).
+ */
+
+/** Supprime les lignes dont la fenêtre a démarré il y a plus de 2 h. */
 export async function purgeExpiredRateLimits(now: Date = new Date()): Promise<void> {
   const cutoff = new Date(now.getTime() - PURGE_AFTER_MS);
-  await db.$executeRaw`DELETE FROM "RateLimit" WHERE "windowStart" < ${cutoff}`;
+  await db.$executeRaw`DELETE FROM "RateLimit" WHERE "windowStart" < ${cutoff}::timestamp(3)`;
 }
 
 /**
@@ -30,19 +38,22 @@ export async function hitRateLimit(
 ): Promise<{ allowed: boolean; retryAfterSeconds: number; count: number }> {
   const rows = await db.$queryRaw<{ count: number; windowStart: Date }[]>`
     INSERT INTO "RateLimit" ("key", "windowStart", "count")
-    VALUES (${key}, ${now}, 1)
+    VALUES (${key}, ${now}::timestamp(3), 1)
     ON CONFLICT ("key") DO UPDATE SET
       "count" = CASE
-        WHEN "RateLimit"."windowStart" + make_interval(secs => ${windowSeconds}::double precision) <= ${now}
+        WHEN "RateLimit"."windowStart" + make_interval(secs => ${windowSeconds}::double precision) <= ${now}::timestamp(3)
         THEN 1 ELSE "RateLimit"."count" + 1 END,
       "windowStart" = CASE
-        WHEN "RateLimit"."windowStart" + make_interval(secs => ${windowSeconds}::double precision) <= ${now}
-        THEN ${now} ELSE "RateLimit"."windowStart" END
+        WHEN "RateLimit"."windowStart" + make_interval(secs => ${windowSeconds}::double precision) <= ${now}::timestamp(3)
+        THEN ${now}::timestamp(3) ELSE "RateLimit"."windowStart" END
     RETURNING "count", "windowStart"`;
   const { count, windowStart } = rows[0];
 
   if (Math.random() < PURGE_PROBABILITY) {
-    await purgeExpiredRateLimits(now).catch(() => {});
+    // La purge ne doit pas faire échouer la tentative, mais son échec doit se voir.
+    await purgeExpiredRateLimits(now).catch((err: unknown) => {
+      console.error("[rate-limit] échec de la purge des compteurs expirés", err);
+    });
   }
 
   const allowed = count <= limit;
