@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { allocatePayment } from "./allocation";
 import { checkComponent } from "./claims";
 import { firstLetterIssues, frenchHolidays, isWithinContactWindow, orgComplianceIssues } from "./compliance";
-import { canTransition } from "./dossier-status";
+import { allowedTransitions, canTransition } from "./dossier-status";
 import { computeRemittance } from "./fees";
 import { applyBps, parseEuroToCents } from "./money";
 import { can } from "./permissions";
@@ -128,6 +128,11 @@ describe("cycle de vie et droits", () => {
   });
   it("un dossier prêt peut redevenir incomplet", () => {
     expect(canTransition("READY", "INCOMPLETE")).toBe(true);
+  });
+  it("un dossier suspendu après une relance ne redevient jamais Prêt", () => {
+    expect(canTransition("ON_HOLD", "READY")).toBe(true);
+    expect(canTransition("ON_HOLD", "READY", true)).toBe(false);
+    expect(allowedTransitions("ON_HOLD", true)).toEqual(["AMICABLE", "CLOSED_WITHDRAWN"]);
   });
   it("seuls les responsables valident", () => {
     expect(can("AGENT", "dossier.approve")).toBe(false);

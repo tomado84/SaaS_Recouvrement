@@ -297,6 +297,9 @@ model Dossier {
   status         DossierStatus    @default(IMPORTED)
   assigneeId     String?
   openedAt       DateTime         @default(now())
+  /// Premier passage en relance (Amiable) : un dossier engagé ne redevient jamais Prêt et reste en
+  /// modification limitée (spec §9).
+  engagedAt      DateTime?
   closedAt       DateTime?
   closeReason    String?
   organization   Organization     @relation(fields: [organizationId], references: [id])

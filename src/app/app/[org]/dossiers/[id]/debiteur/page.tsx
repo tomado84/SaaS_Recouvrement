@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { StatusBadge } from "@/components/status-badge";
-import { editPolicy } from "@/lib/domain/completeness";
+import { editPolicy, isEngaged } from "@/lib/domain/completeness";
 import { getDossierDebtor } from "@/lib/server/queries";
 import { requireOrg } from "@/lib/server/tenant";
 import { debtorToDraft } from "../../nouveau/entry-draft";
@@ -17,9 +17,9 @@ export default async function DebiteurPage({ params }: PageProps<"/app/[org]/dos
 
   const blocked = !ctx.can("dossier.write")
     ? "Votre rôle ne permet pas de modifier un débiteur."
-    : editPolicy(d.status) === "READ_ONLY" ? "Ce dossier est clôturé : il est en lecture seule." : null;
+    : editPolicy(d.status, isEngaged(d)) === "READ_ONLY" ? "Ce dossier est clôturé : il est en lecture seule." : null;
   // Type et SIREN changeraient le régime juridique d'une relance en cours (spec §9).
-  const engaged = d.dossiers.find((x) => editPolicy(x.status) === "LIMITED");
+  const engaged = d.dossiers.find((x) => editPolicy(x.status, isEngaged(x)) === "LIMITED");
   const identityLock = engaged
     ? `Type et SIREN verrouillés : le dossier ${engaged.reference} est en relance.`
     : undefined;

@@ -99,7 +99,17 @@ export function requiresCompleteness(from: DossierStatus, to: DossierStatus): bo
 
 export type EditPolicy = "FULL" | "LIMITED" | "READ_ONLY";
 
-export function editPolicy(status: DossierStatus): EditPolicy {
-  if (status === "IMPORTED" || status === "INCOMPLETE" || status === "READY") return "FULL";
-  return isClosed(status) ? "READ_ONLY" : "LIMITED";
+/**
+ * Dossier engagé : déjà passé en relance (engagedAt), ou dans un statut de relance (filet pour les
+ * données antérieures à engagedAt). Un Suspendu qui n'a jamais été en relance n'est pas engagé.
+ */
+export function isEngaged(d: { status: DossierStatus; engagedAt: Date | null }): boolean {
+  return d.engagedAt !== null || !["IMPORTED", "INCOMPLETE", "READY", "ON_HOLD"].includes(d.status);
+}
+
+/** `engaged` (isEngaged) : un dossier engagé reste LIMITED même revenu dans un statut d'avant relance. */
+export function editPolicy(status: DossierStatus, engaged: boolean): EditPolicy {
+  if (isClosed(status)) return "READ_ONLY";
+  if (!engaged && (status === "IMPORTED" || status === "INCOMPLETE" || status === "READY")) return "FULL";
+  return "LIMITED";
 }

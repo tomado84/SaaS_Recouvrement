@@ -104,12 +104,12 @@ export async function getMandant(organizationId: string, id: string) {
 export async function getDossierDebtor(organizationId: string, dossierId: string) {
   const dossier = await db.dossier.findFirst({
     where: { id: dossierId, organizationId },
-    select: { id: true, reference: true, status: true, mandantId: true, debtor: true, mandant: { select: { name: true } } },
+    select: { id: true, reference: true, status: true, engagedAt: true, mandantId: true, debtor: true, mandant: { select: { name: true } } },
   });
   if (!dossier) return null;
   const dossiers = await db.dossier.findMany({
     where: { organizationId, mandantId: dossier.mandantId, debtorId: dossier.debtor.id },
-    select: { id: true, reference: true, status: true },
+    select: { id: true, reference: true, status: true, engagedAt: true },
     orderBy: { openedAt: "asc" },
   });
   return { ...dossier, dossiers };

@@ -21,7 +21,7 @@ import {
   type EntryPlan,
   type InvoiceDecisionInput,
 } from "@/lib/domain/dossier-grouping";
-import { editPolicy } from "@/lib/domain/completeness";
+import { editPolicy, isEngaged } from "@/lib/domain/completeness";
 import { isClosed, type DossierStatus } from "@/lib/domain/dossier-status";
 import {
   addressKey,
@@ -153,10 +153,10 @@ function fingerprintOf(debtorId: string | null, proposals: DebtorProposal[], deb
 
 // ───────────── Aperçu ─────────────
 
-type DossierRow = { id: string; reference: string; status: DossierStatus; conventionId: string; openedAt: Date };
+type DossierRow = { id: string; reference: string; status: DossierStatus; conventionId: string; openedAt: Date; engagedAt: Date | null };
 type PreviewContext = { preview: EntryPreview; existing: (DebtorFields & { id: string }) | null; dossiers: DossierRow[] };
 
-export const DOSSIER_SELECT = { id: true, reference: true, status: true, conventionId: true, openedAt: true } as const;
+export const DOSSIER_SELECT = { id: true, reference: true, status: true, conventionId: true, openedAt: true, engagedAt: true } as const;
 export const DOSSIER_ORDER = [{ openedAt: "desc" as const }, { id: "asc" as const }];
 
 async function computePreview(client: Tx, organizationId: string, input: DossierEntryInput, now: Date): Promise<PreviewContext> {
@@ -296,7 +296,7 @@ export async function checkDebtor(
     }
   }
   if (existing) {
-    const engaged = dossiers.find((d) => editPolicy(d.status) === "LIMITED");
+    const engaged = dossiers.find((d) => editPolicy(d.status, isEngaged(d)) === "LIMITED");
     if (engaged && existing.type !== fields.type)
       errors.push(`Le type du débiteur ne peut plus être modifié : le dossier ${engaged.reference} est en relance.`);
     if (engaged && existing.siren !== fields.siren)

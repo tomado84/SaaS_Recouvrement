@@ -33,11 +33,15 @@ const TRANSITIONS: Record<DossierStatus, DossierStatus[]> = {
 /** Transitions engageantes : validation par un MANAGER ou plus. */
 export const APPROVAL_REQUIRED: DossierStatus[] = ["FORMAL_NOTICE", "TO_JUDICIAL", "CLOSED_UNRECOVERABLE"];
 
-export function canTransition(from: DossierStatus, to: DossierStatus): boolean {
-  return TRANSITIONS[from].includes(to);
+/** Statuts d'avant relance : un dossier déjà engagé (passé en Amiable) n'y revient jamais. */
+const PRE_ENGAGEMENT: DossierStatus[] = ["IMPORTED", "INCOMPLETE", "READY"];
+
+/** `engaged` : le dossier a déjà été en relance (engagedAt posé) ; il ne peut plus redevenir Prêt ni Incomplet. */
+export function canTransition(from: DossierStatus, to: DossierStatus, engaged = false): boolean {
+  return allowedTransitions(from, engaged).includes(to);
 }
-export function allowedTransitions(from: DossierStatus): DossierStatus[] {
-  return TRANSITIONS[from];
+export function allowedTransitions(from: DossierStatus, engaged = false): DossierStatus[] {
+  return engaged ? TRANSITIONS[from].filter((t) => !PRE_ENGAGEMENT.includes(t)) : TRANSITIONS[from];
 }
 export const isClosed = (s: DossierStatus) => CLOSED.includes(s);
 export const isSuspended = (s: DossierStatus) => SUSPENDED.includes(s);

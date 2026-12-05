@@ -111,6 +111,8 @@ async function main() {
           organizationId: org.id, mandantId: mandant.id, conventionId: mandant.conventions[0].id, debtorId: debtor.id,
           reference: `DOS-2026-${String(ref).padStart(4, "0")}`, status,
           openedAt: entrustedAt,
+          // Tout dossier de la démo sauf « Prêt » est déjà passé en relance.
+          engagedAt: status === "READY" ? null : entrustedAt,
           claims: { create: { organizationId: org.id, mandantId: mandant.id, invoiceRef, invoiceKey: invoiceRef.toUpperCase().replace(/\s+/g, ""), entrustedAt, label: `Facture ${invoiceRef}`, originDate: daysAgo(ageDays), lines: { create: lines } } },
         },
       });
@@ -127,7 +129,7 @@ async function main() {
   // Un dossier dans l'autre agence pour vérifier l'isolation.
   const om = await db.mandant.create({ data: { organizationId: other.id, name: "Mandant autre agence", conventions: { create: { organizationId: other.id, reference: "CONV-X", signedAt: daysAgo(10), validFrom: daysAgo(10), debtorScope: "B2B", feeRateBps: 1000 } } }, include: { conventions: true } });
   const od = await db.debtor.create({ data: { organizationId: other.id, mandantId: om.id, type: "COMPANY", name: "Débiteur confidentiel SAS", emails: [], phones: [] } });
-  await db.dossier.create({ data: { organizationId: other.id, mandantId: om.id, conventionId: om.conventions[0].id, debtorId: od.id, reference: "DOS-X-0001", status: "AMICABLE" } });
+  await db.dossier.create({ data: { organizationId: other.id, mandantId: om.id, conventionId: om.conventions[0].id, debtorId: od.id, reference: "DOS-X-0001", status: "AMICABLE", engagedAt: daysAgo(5) } });
 
   await db.dossierCounter.create({ data: { organizationId: org.id, year: 2026, last: ref - 1 } });
   await db.dossierCounter.create({ data: { organizationId: other.id, year: 2026, last: 1 } });

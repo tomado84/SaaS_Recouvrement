@@ -1,5 +1,5 @@
 import "server-only";
-import { requiresCompleteness } from "@/lib/domain/completeness";
+import { isEngaged, requiresCompleteness } from "@/lib/domain/completeness";
 import { canTransition, STATUS_LABELS, type DossierStatus } from "@/lib/domain/dossier-status";
 import { db } from "../db";
 import { ForbiddenError } from "../tenant";
@@ -30,7 +30,8 @@ export async function transitionDossierStatus(
     await lockMandant(tx, organizationId, found.mandantId);
     const dossier = await tx.dossier.findFirstOrThrow({ where: { id: dossierId, organizationId } });
     const from = dossier.status as DossierStatus;
-    if (!canTransition(from, to))
+    // Un dossier déjà passé en relance ne redevient jamais Prêt (sinon la politique LIMITED sauterait).
+    if (!canTransition(from, to, isEngaged(dossier)))
       return { status: "REFUSED", message: `Passage impossible de « ${STATUS_LABELS[from]} » à « ${STATUS_LABELS[to] ?? to} ».` };
     if (requiresCompleteness(from, to)) {
       const { issues } = await completenessIn(tx, organizationId, dossierId, now);
@@ -45,7 +46,11 @@ export async function transitionDossierStatus(
     }
     await tx.dossier.update({
       where: { id: dossierId },
-      data: { status: to, ...(to.startsWith("CLOSED_") && { closedAt: now, closeReason: reason }) },
+      data: {
+        status: to,
+        ...(to === "AMICABLE" && dossier.engagedAt === null && { engagedAt: now }),
+        ...(to.startsWith("CLOSED_") && { closedAt: now, closeReason: reason }),
+      },
     });
     await tx.dossierEvent.create({
       data: {

@@ -460,6 +460,43 @@ describe.skipIf(!hasDb)("modification des dossiers", () => {
     expect(await statusOf(dossierId)).toBe("AMICABLE");
   });
 
+  it("Amiable → Suspendu → Prêt refusé : un dossier engagé reste en modification limitée", async () => {
+    const { actor, mandant } = await setup();
+    const inv = invoice();
+    const { dossierId, claimId, debtorId } = await createDossier(actor, mandant.id, company({ siren: "552100554" }), [inv]);
+    expect(await statusOf(dossierId)).toBe("READY");
+    expect((await db.dossier.findUniqueOrThrow({ where: { id: dossierId } })).engagedAt).toBeNull();
+
+    expect(await transitionDossierStatus(actor, dossierId, "AMICABLE", null, NOW)).toEqual({ status: "OK" });
+    expect((await db.dossier.findUniqueOrThrow({ where: { id: dossierId } })).engagedAt).toEqual(NOW);
+    expect(await transitionDossierStatus(actor, dossierId, "ON_HOLD", null, NOW)).toEqual({ status: "OK" });
+
+    const r = await transitionDossierStatus(actor, dossierId, "READY", null, NOW);
+    expect(r.status).toBe("REFUSED");
+    expect(await statusOf(dossierId)).toBe("ON_HOLD");
+
+    // Suspendu engagé : hausse, suppression, type et SIREN refusés.
+    expect((await updateClaim(actor, claimId, { ...inv, lines: [{ component: "PRINCIPAL", amount: "1 000,01" }] }, NOW)).status).toBe("REFUSED");
+    expect((await deleteClaim(actor, claimId, NOW)).status).toBe("REFUSED");
+    expect((await updateDebtor(actor, debtorId, company({ siren: "732829320" }), NOW)).status).toBe("REFUSED");
+    expect(await db.claim.count({ where: { id: claimId } })).toBe(1);
+
+    // Retour en relance : engagedAt n'est pas déplacé.
+    const later = new Date("2026-11-29T10:00:00.000Z");
+    expect(await transitionDossierStatus(actor, dossierId, "AMICABLE", null, later)).toEqual({ status: "OK" });
+    expect((await db.dossier.findUniqueOrThrow({ where: { id: dossierId } })).engagedAt).toEqual(NOW);
+  });
+
+  it("un dossier engagé revenu « Prêt » par un autre chemin reste en modification limitée", async () => {
+    const { actor, mandant } = await setup();
+    const inv = invoice();
+    const { dossierId, claimId } = await createDossier(actor, mandant.id, company(), [inv]);
+    await db.dossier.update({ where: { id: dossierId }, data: { engagedAt: NOW } });
+    expect(await statusOf(dossierId)).toBe("READY");
+    expect((await updateClaim(actor, claimId, { ...inv, lines: [{ component: "PRINCIPAL", amount: "1 000,01" }] }, NOW)).status).toBe("REFUSED");
+    expect((await deleteClaim(actor, claimId, NOW)).status).toBe("REFUSED");
+  });
+
   it("transition : refus d'une transition interdite et d'un dossier d'une autre agence", async () => {
     const { actor, mandant } = await setup();
     const { dossierId } = await createDossier(actor, mandant.id);

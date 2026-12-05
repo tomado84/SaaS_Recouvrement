@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { addNote } from "@/app/actions/dossiers";
 import { StatusBadge } from "@/components/status-badge";
-import { editPolicy, requiresCompleteness } from "@/lib/domain/completeness";
+import { editPolicy, isEngaged, requiresCompleteness } from "@/lib/domain/completeness";
 import { APPROVAL_REQUIRED, STATUS_LABELS, allowedTransitions, type DossierStatus } from "@/lib/domain/dossier-status";
 import { formatEUR } from "@/lib/domain/money";
 import { formatDateOnly, todayInParis } from "@/lib/domain/normalize";
@@ -26,16 +26,17 @@ export default async function DossierPage({ params, searchParams }: PageProps<"/
 
   const status = d.status as DossierStatus;
   const canWrite = ctx.can("dossier.write");
-  const policy = editPolicy(status);
+  const engaged = isEngaged({ status, engagedAt: d.engagedAt });
+  const policy = editPolicy(status, engaged);
   const editable = canWrite && policy !== "READ_ONLY";
   const completeness = await loadCompleteness(ctx.org.id, d.id);
   // « Prêt » et « Amiable » (depuis Prêt ou Suspendu) ne sont proposés que pour un dossier complet
   // (le service le refuse aussi).
   const blockedByIssues = (t: DossierStatus) => requiresCompleteness(status, t) && completeness.issues.length > 0;
   const transitions = canWrite
-    ? allowedTransitions(status).filter((t) => (!APPROVAL_REQUIRED.includes(t) || ctx.can("dossier.approve")) && !blockedByIssues(t))
+    ? allowedTransitions(status, engaged).filter((t) => (!APPROVAL_REQUIRED.includes(t) || ctx.can("dossier.approve")) && !blockedByIssues(t))
     : [];
-  const heldBack = canWrite ? allowedTransitions(status).filter(blockedByIssues) : [];
+  const heldBack = canWrite ? allowedTransitions(status, engaged).filter(blockedByIssues) : [];
   const actorNames = await eventActorNames(d.events);
 
   // Bandeau après une saisie : seuls les dossiers de cette agence sont listés.

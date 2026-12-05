@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autoStatus, dossierCompleteness, editPolicy, requiresCompleteness, type CompletenessInput } from "./completeness";
+import { autoStatus, dossierCompleteness, editPolicy, isEngaged, requiresCompleteness, type CompletenessInput } from "./completeness";
 
 const d = (s: string) => new Date(`${s}T00:00:00Z`);
 const NOW = d("2026-11-28");
@@ -98,10 +98,25 @@ describe("autoStatus", () => {
 
 describe("editPolicy", () => {
   it("selon le statut", () => {
-    expect(editPolicy("READY")).toBe("FULL");
-    expect(editPolicy("IMPORTED")).toBe("FULL");
-    expect(editPolicy("AMICABLE")).toBe("LIMITED");
-    expect(editPolicy("CLOSED_PAID")).toBe("READ_ONLY");
+    expect(editPolicy("READY", false)).toBe("FULL");
+    expect(editPolicy("IMPORTED", false)).toBe("FULL");
+    expect(editPolicy("AMICABLE", false)).toBe("LIMITED");
+    expect(editPolicy("ON_HOLD", false)).toBe("LIMITED");
+    expect(editPolicy("CLOSED_PAID", false)).toBe("READ_ONLY");
+  });
+  it("un dossier déjà engagé en relance reste LIMITED, même revenu en Prêt", () => {
+    expect(editPolicy("READY", true)).toBe("LIMITED");
+    expect(editPolicy("INCOMPLETE", true)).toBe("LIMITED");
+    expect(editPolicy("CLOSED_WITHDRAWN", true)).toBe("READ_ONLY");
+  });
+});
+
+describe("isEngaged", () => {
+  it("engagé si engagedAt est posé ou si le statut est une relance", () => {
+    expect(isEngaged({ status: "READY", engagedAt: null })).toBe(false);
+    expect(isEngaged({ status: "ON_HOLD", engagedAt: null })).toBe(false);
+    expect(isEngaged({ status: "ON_HOLD", engagedAt: new Date() })).toBe(true);
+    expect(isEngaged({ status: "AMICABLE", engagedAt: null })).toBe(true);
   });
 });
 

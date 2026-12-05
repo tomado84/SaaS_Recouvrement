@@ -1,7 +1,7 @@
 import "server-only";
 import { Prisma } from "@/generated/prisma/client";
 import { normalizeEmail } from "@/lib/domain/auth-rules";
-import { editPolicy } from "@/lib/domain/completeness";
+import { editPolicy, isEngaged } from "@/lib/domain/completeness";
 import { validateClaimEntry, type ClaimEntry, type DebtorEntry } from "@/lib/domain/dossier-entry-schema";
 import { alertsForStatus, applicableConventions, type AttachmentAlert } from "@/lib/domain/dossier-grouping";
 import { isClosed } from "@/lib/domain/dossier-status";
@@ -137,7 +137,7 @@ export async function addClaim(actor: EntryActor, dossierId: string, claim: Clai
 
   return underMandantLock(organizationId, mandantId, conflictFor(organizationId, mandantId, invoiceKey), async (tx) => {
     const dossier = await loadDossier(tx, organizationId, dossierId);
-    if (editPolicy(dossier.status) === "READ_ONLY") return refused(READ_ONLY_MESSAGE);
+    if (editPolicy(dossier.status, isEngaged(dossier)) === "READ_ONLY") return refused(READ_ONLY_MESSAGE);
 
     const debtorType = await debtorTypeOf(tx, organizationId, dossier.debtorId);
     const errors = validateClaimEntry(claim, debtorType, now);
@@ -230,7 +230,7 @@ export async function updateClaim(actor: EntryActor, claimId: string, claim: Cla
     const loaded = await loadClaim(tx, organizationId, claimId);
     if (!loaded) return refused(GONE);
     const { claim: current, lines, dossier } = loaded;
-    const policy = editPolicy(dossier.status);
+    const policy = editPolicy(dossier.status, isEngaged(dossier));
     if (policy === "READ_ONLY") return refused(READ_ONLY_MESSAGE);
 
     const debtorType = await debtorTypeOf(tx, organizationId, dossier.debtorId);
@@ -282,7 +282,7 @@ export async function deleteClaim(actor: EntryActor, claimId: string, now: Date 
     const loaded = await loadClaim(tx, organizationId, claimId);
     if (!loaded) return refused(GONE);
     const { claim, lines, dossier } = loaded;
-    const policy = editPolicy(dossier.status);
+    const policy = editPolicy(dossier.status, isEngaged(dossier));
     if (policy === "READ_ONLY") return refused(READ_ONLY_MESSAGE);
     if (policy === "LIMITED") return refused("Une créance ne peut plus être supprimée une fois le dossier en relance.");
 
