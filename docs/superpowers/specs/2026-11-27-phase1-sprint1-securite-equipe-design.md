@@ -135,6 +135,7 @@ model SecurityEvent {
 - Tous les jetons (session, invitation, réinitialisation) : 32 octets aléatoires en base64url. Seul le SHA-256 est stocké ; comparaison par recherche sur le hash.
 - Codes de secours : 10 codes de 10 caractères lisibles (groupes `xxxxx-xxxxx`), hashés (SHA-256), affichés une seule fois, régénérables (ce qui invalide les anciens).
 - Secret TOTP : chiffré AES-256-GCM avec `ENCRYPTION_KEY` (32 octets en base64, nouvelle variable d'environnement, vérifiée au démarrage comme `SESSION_SECRET`). Ce module servira aussi au chiffrement des IBAN (phase 3).
+- Enrôlement : le secret proposé est dérivé de la session (HMAC-SHA-256, clé tirée d'`ENCRYPTION_KEY` par HKDF) et n'est enregistré, chiffré, qu'à la confirmation ; il est stable dans une même session et différent dans toute autre. La confirmation révoque les autres sessions du compte dont la 2FA n'est pas validée.
 - TOTP : bibliothèque `otplib`, SHA-1, 6 chiffres, 30 s, tolérance ±1 pas. QR code généré côté serveur (bibliothèque `qrcode`) en data URL. Un même code ne peut pas être rejoué : on mémorise le dernier pas accepté (`totpLastStep Int?` sur `User`).
 
 ### Sessions
@@ -193,7 +194,7 @@ model SecurityEvent {
 
 ### Mot de passe
 
-- Règle : au moins 12 caractères, au plus 128 ; refus s'il contient l'email ou fait partie d'une petite liste de mots de passe courants embarquée **[appel du designer : pas d'appel à un service externe type HaveIBeenPwned]**.
+- Règle : au moins 12 caractères, au plus **72 octets UTF-8** (limite de bcrypt, qui ignore sans erreur la suite ; une lettre accentuée, `€` ou un emoji comptent pour 2 à 4 octets) **[décision de la vague de corrections : remplace « au plus 128 caractères »]** ; la connexion n'applique pas cette règle, les comptes existants ne sont pas touchés ; refus s'il contient l'email ou fait partie d'une petite liste de mots de passe courants embarquée **[appel du designer : pas d'appel à un service externe type HaveIBeenPwned]**.
 - Hachage : bcrypt, coût 12.
 - « Mot de passe oublié » `/mot-de-passe/oublie` : réponse identique que l'email existe ou non ; jeton 1 h, à usage unique. La page `/mot-de-passe/nouveau/<jeton>` fixe le nouveau mot de passe, invalide les autres jetons de l'utilisateur et **révoque toutes ses sessions**. La 2FA reste exigée à la connexion suivante.
 
@@ -210,7 +211,7 @@ Fenêtre fixe stockée dans `RateLimit`, mise à jour atomique (`INSERT … ON C
 | Mot de passe oublié | par email et par IP | 3 / heure |
 | Acceptation d'invitation | par IP | 20 / heure |
 
-Au-delà : même message qu'un échec, plus « Trop de tentatives, réessayez dans quelques minutes ». IP lue depuis `x-forwarded-for` (premier élément) **[à confirmer au déploiement selon le proxy Scaleway]**. Les lignes expirées sont purgées opportunément.
+Au-delà : même message qu'un échec, plus « Trop de tentatives, réessayez dans quelques minutes ». IP lue dans `x-forwarded-for` selon `TRUSTED_PROXY_HOPS` (nombre de proxys de confiance) : élément situé à cette position en partant de la fin (le dernier avec 1) ; avec 0, l'en-tête est ignoré et l'IP est inconnue (pas de limite par IP). Variable obligatoire en production (0 accepté) ; l'application ne doit être joignable que par le proxy. Les IPv6 sont regroupées par /64 dans les clés de limitation. Les compteurs de plus de 2 h sont purgés. Les lignes expirées sont purgées opportunément.
 
 ### Emails
 

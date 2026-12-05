@@ -53,28 +53,25 @@ Elles complètent ou modifient le plan ; elles priment sur son texte quand ils d
 - Sessions : révocation dans la même transaction que la réinitialisation de la 2FA (agence et exploitant), du mot de passe (oubli et changement), la désactivation du compte et le retrait de la dernière agence (`revokeAllSessions(userId, except?, now?, tx?)`).
 - `markMfaVerifiedAndRotate` refuse un compte désactivé et une session inactive ; `endSession` révoque par `tokenHash` (`revokeSessionByToken`), même une session expirée.
 - `crypto.ts` : IV de 12 octets et étiquette de 16 octets exigés (`authTagLength: 16`).
-- IP client : `normalizeIp` (forme IPv4/IPv6, 45 caractères au plus) ; le proxy de confiance reste un point ouvert (ci-dessous).
-- Seed : refusé en production et hors base locale (`localhost`, `127.0.0.1`, `::1`, `postgres`), sans dérogation.
+- IP client : `clientIpFromForwardedFor` selon `TRUSTED_PROXY_HOPS` (élément à N positions de la fin de `x-forwarded-for` ; 0 = en-tête ignoré ; obligatoire en production) ; forme contrôlée par `parseIp` ; clés de limitation IPv6 regroupées par /64 (`ipRateLimitKey`).
+- Seed : refusé en production et hors base locale (`localhost`, `127.0.0.1`, `::1` ; `postgres` seulement avec `CI=true`), sans dérogation.
+- Mot de passe : 12 caractères au moins, 72 octets UTF-8 au plus (troncature de bcrypt).
+- Enrôlement 2FA : secret dérivé de la session, enregistré seulement à la confirmation, qui révoque les autres sessions non validées.
+- Session PostgreSQL en UTC (`createPgAdapter`, `-c TimeZone=UTC`) ; paramètres de date des requêtes brutes typés `::timestamp(3)`.
 - Scripts d'administration : `APP_URL` obligatoire avec `--env` ou une base distante.
 
 ## Corrections mineures à traiter lors de la passe finale
 
-Priorité haute (sécurité, défense en profondeur) :
-- `mail.ts` : n'accepter que des liens `http(s)` ; retirer CR/LF du sujet.
-- `verifySecondFactor` : refuser une session déjà validée ; `submitMfa` : gérer proprement l'échec de `completeMfa`.
-- Connexion : vérifier la clé IP avant d'incrémenter la clé email.
+Traité par la vague de corrections (décembre 2026) : liens `http(s)` et sujet sur une ligne dans `mail.ts`, session déjà validée refusée en 2FA, échec de `completeMfa` intercepté, clé IP avant clé email, tests manquants (sauf `endSession`), secret d'enrôlement stable (lié à la session), purge journalisée et dates typées, `jose`/`SESSION_SECRET` supprimés, `metadata` typé `InputJsonValue`.
 
-Qualité et tests :
+Reste :
 - Les suites de tests en base passent silencieusement sans `DATABASE_URL` : échouer explicitement en CI.
-- Tests manquants : bornes exactes d'expiration, `endSession` en base, rotation qui conserve `expiresAt`, limites de mot de passe (12/128), utilisateur désactivé en 2FA, IP inconnue, encodage du libellé TOTP.
-- Page d'enrôlement : réutiliser le secret en attente au lieu d'en générer un à chaque affichage.
-- `rate-limit.ts` : journaliser les erreurs de purge ; cast UTC explicite.
-- Supprimer `jose` et `SESSION_SECRET` (plus utilisés).
-- Typage `metadata` des événements de sécurité en `InputJsonValue`.
+- Test manquant : `endSession` en base (couche cookie).
+- À arbitrer par Tomas : remise à zéro du compteur 2FA du compte par une connexion réussie (M4), « dernière activité » visible d'une agence à l'autre (M6), blocage d'un compte par son seul email (M11).
 
 ## Points ouverts hors code
 
-- **IP client** : lue dans le premier élément de `x-forwarded-for` (forme IPv4/IPv6 contrôlée par `normalizeIp`), mais falsifiable sans proxy de confiance. Le choix du proxy de confiance (quel élément de la chaîne croire) est à configurer au déploiement Scaleway (spec : « à confirmer au déploiement »).
+- **IP client** : fixer `TRUSTED_PROXY_HOPS` au déploiement Scaleway (1 derrière le répartiteur, à confirmer ; une IP accompagnée d'un port est refusée) et n'exposer l'application qu'au répartiteur.
 - **Avertissement Next en développement** sur les pages d'agence (« `connection()` hors `<Suspense>` ») : c'est la dette déjà inscrite dans la ROADMAP (passage au streaming en phase 2). Les pages fonctionnent.
 - **À faire par Tomas** : comptes Brevo (clé API, domaine d'envoi) et Scaleway (préproduction), choix du domaine de préproduction.
 
