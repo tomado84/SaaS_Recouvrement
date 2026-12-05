@@ -95,6 +95,21 @@ export async function markMfaVerifiedAndRotate(
   return { token };
 }
 
+/**
+ * true si la session `sessionId` a été révoquée PAR une rotation 2FA (`markMfaVerifiedAndRotate`) :
+ * la rotation révoque l'ancienne session et crée, au même instant exact, une session validée du même
+ * utilisateur. Sert à reconnaître la seconde soumission d'un code envoyée depuis un autre onglet.
+ */
+export async function wasRotatedByMfa(sessionId: string): Promise<boolean> {
+  const old = await db.session.findUnique({ where: { id: sessionId }, select: { userId: true, revokedAt: true } });
+  if (!old?.revokedAt) return false;
+  const successor = await db.session.findFirst({
+    where: { userId: old.userId, createdAt: old.revokedAt, mfaVerifiedAt: old.revokedAt },
+    select: { id: true },
+  });
+  return successor !== null;
+}
+
 export async function revokeSession(sessionId: string, now: Date = new Date()): Promise<void> {
   await db.session.updateMany({ where: { id: sessionId, revokedAt: null }, data: { revokedAt: now } });
 }

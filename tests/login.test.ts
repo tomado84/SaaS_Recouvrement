@@ -2,7 +2,13 @@ import "dotenv/config";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@/lib/server/db";
 import { sha256 } from "@/lib/server/crypto";
-import { createSessionRecord, findSession, revokeSession } from "@/lib/server/auth/sessions";
+import {
+  createSessionRecord,
+  findSession,
+  markMfaVerifiedAndRotate,
+  revokeSession,
+  wasRotatedByMfa,
+} from "@/lib/server/auth/sessions";
 import { currentTotp } from "@/lib/server/auth/totp";
 import { hitRateLimit, LIMITS } from "@/lib/server/auth/rate-limit";
 import { normalizeBackupCode } from "@/lib/domain/auth-rules";
@@ -204,6 +210,25 @@ describe.skipIf(!hasDb)("connexion en deux étapes", () => {
       expect(await db.backupCode.count({ where: { userId: user.id, usedAt: { not: null } } })).toBe(0);
       expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).totpLastStep).toBeNull();
       expect(await db.rateLimit.findUnique({ where: { key: `mfa:user:${user.id}` } })).toBeNull();
+    });
+
+    it("deux onglets : la seconde soumission après la rotation n'est ni une erreur de code ni une révocation", async () => {
+      const { user, totpSecret } = await createTestUser({ withTotp: true });
+      const s = await createSessionRecord(user.id, {});
+      expect(await verifySecondFactor(s.sessionId, user.id, currentTotp(totpSecret!), freshMeta())).toEqual({ ok: true });
+      const { token } = await markMfaVerifiedAndRotate(s.sessionId, {});
+      const second = await verifySecondFactor(s.sessionId, user.id, wrongCode(totpSecret!), freshMeta());
+      expect(second).toEqual({ ok: false, error: MFA_ALREADY_VERIFIED, sessionRevoked: false, rotated: true });
+      expect(await wasRotatedByMfa(s.sessionId)).toBe(true);
+      expect(await findSession(token)).toMatchObject({ mfaVerified: true });
+      expect(await events(user.id, "MFA_FAILED")).toBe(0);
+      // Une session simplement révoquée n'est pas prise pour une rotation.
+      const plain = await createSessionRecord(user.id, {});
+      await revokeSession(plain.sessionId);
+      expect(await wasRotatedByMfa(plain.sessionId)).toBe(false);
+      expect(await verifySecondFactor(plain.sessionId, user.id, currentTotp(totpSecret!), freshMeta())).toMatchObject({
+        sessionRevoked: true,
+      });
     });
 
     it("utilisateur désactivé : code refusé même bon, aucun essai consommé", async () => {

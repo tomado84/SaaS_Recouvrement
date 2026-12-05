@@ -7,7 +7,7 @@ import { mfaLockedEmail, sendMail } from "../mail";
 import { generateBackupCodes, ipRateLimitKey, normalizeBackupCode, normalizeEmail } from "@/lib/domain/auth-rules";
 import { hitRateLimit, LIMITS, resetRateLimit } from "./rate-limit";
 import { logSecurityEvent } from "./security-events";
-import { revokeSession, type ClientMeta } from "./sessions";
+import { revokeSession, wasRotatedByMfa, type ClientMeta } from "./sessions";
 import { totpQrDataUrl, totpUri, verifyTotp } from "./totp";
 
 /**
@@ -87,12 +87,16 @@ export async function verifySecondFactor(
   userId: string,
   code: string,
   meta: ClientMeta,
-): Promise<{ ok: true } | { ok: false; error: string; sessionRevoked: boolean }> {
+): Promise<{ ok: true } | { ok: false; error: string; sessionRevoked: boolean; rotated?: true }> {
   const now = new Date();
+  // Seconde soumission (autre onglet) arrivée après la validation de la première : la session a été
+  // remplacée par une session validée. Ni erreur de code, ni fermeture de session.
+  const rotated = { ok: false as const, error: MFA_ALREADY_VERIFIED, sessionRevoked: false, rotated: true as const };
   const session = await db.session.findUnique({ where: { id: sessionId } });
   if (!session || session.userId !== userId) return { ok: false, error: MFA_ERROR, sessionRevoked: false };
   // Session déjà validée : aucun essai ne doit être consommé ni aucun code de secours dépensé.
   if (session.mfaVerifiedAt) return { ok: false, error: MFA_ALREADY_VERIFIED, sessionRevoked: false };
+  if (session.revokedAt && (await wasRotatedByMfa(sessionId))) return rotated;
   if (session.revokedAt || now.getTime() >= session.expiresAt.getTime()) {
     return { ok: false, error: MFA_SESSION_REVOKED, sessionRevoked: true };
   }
@@ -108,6 +112,7 @@ export async function verifySecondFactor(
       AND "mfaAttempts" < ${MFA_MAX_ATTEMPTS_PER_SESSION}
     RETURNING "mfaAttempts"`;
   if (reserved.length === 0) {
+    if (await wasRotatedByMfa(sessionId)) return rotated;
     await revokeSession(sessionId, now);
     return { ok: false, error: MFA_SESSION_REVOKED, sessionRevoked: true };
   }

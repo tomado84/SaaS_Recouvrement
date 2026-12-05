@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { checkCredentials, confirmEnrollment, LOGIN_ERROR, verifySecondFactor } from "@/lib/server/auth/login";
-import { revokeSession } from "@/lib/server/auth/sessions";
+import { revokeSession, wasRotatedByMfa } from "@/lib/server/auth/sessions";
 import { safeNextPath } from "@/lib/domain/auth-rules";
 import { completeMfa, endSession, getClientMeta, readSession, startSession } from "@/lib/server/session";
 
@@ -13,7 +13,7 @@ const CodeSchema = z.string().trim().min(1).max(64);
 
 const SESSION_NOT_RENEWED = "Votre session a expiré ou a déjà été validée. Rechargez la page ou reconnectez-vous.";
 const ENROLL_SESSION_NOT_RENEWED =
-  "Votre session n'a pas pu être renouvelée : un code de votre application vous sera demandé pour continuer.";
+  "Votre session n'a pas pu être renouvelée : pour continuer, un code de votre application vous sera demandé, ou vous devrez peut-être vous reconnecter.";
 
 export type LoginState = { error?: string } | undefined;
 
@@ -43,6 +43,8 @@ export async function submitMfa(_prev: MfaState, formData: FormData): Promise<Mf
   if (!code.success) return { error: "Code invalide." };
   const result = await verifySecondFactor(session.sessionId, session.userId, code.data, await getClientMeta());
   if (!result.ok) {
+    // Un autre onglet a déjà validé la 2FA et posé le nouveau cookie : ne pas l'effacer.
+    if (result.rotated) redirect(next);
     if (result.sessionRevoked) {
       await endSession();
       redirect("/login?raison=2fa");
@@ -54,6 +56,7 @@ export async function submitMfa(_prev: MfaState, formData: FormData): Promise<Mf
   } catch (err) {
     // Session devenue invalide entre la vérification et le renouvellement (deux soumissions
     // simultanées, expiration) : message plutôt qu'une erreur 500.
+    if (await wasRotatedByMfa(session.sessionId)) redirect(next);
     console.error("[auth] échec du renouvellement de session après la 2FA", err);
     return { error: SESSION_NOT_RENEWED };
   }
