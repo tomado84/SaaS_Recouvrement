@@ -80,13 +80,19 @@ describe("loadEnv : le fichier l'emporte sur le shell", () => {
 });
 
 describe("cible locale ou distante", () => {
-  it("isLocalDatabaseUrl : localhost, 127.0.0.1, ::1 et postgres sont locaux, le reste non", () => {
-    for (const host of ["localhost", "127.0.0.1", "[::1]", "postgres", "LOCALHOST"]) {
-      expect(isLocalDatabaseUrl(`postgresql://u:p@${host}:5432/db`), host).toBe(true);
+  it("isLocalDatabaseUrl : localhost, 127.0.0.1 et ::1 sont locaux, le reste non", () => {
+    for (const host of ["localhost", "127.0.0.1", "[::1]", "LOCALHOST"]) {
+      expect(isLocalDatabaseUrl(`postgresql://u:p@${host}:5432/db`, {}), host).toBe(true);
     }
     for (const url of ["postgresql://u:p@db.preprod.example:5432/db", "postgresql://u:p@10.0.0.5/db", undefined, "", "pas une url"]) {
-      expect(isLocalDatabaseUrl(url), String(url)).toBe(false);
+      expect(isLocalDatabaseUrl(url, { CI: "true" }), String(url)).toBe(false);
     }
+  });
+
+  it("isLocalDatabaseUrl : l'hôte « postgres » n'est local qu'avec CI=true", () => {
+    const url = "postgresql://u:p@postgres:5432/db";
+    expect(isLocalDatabaseUrl(url, { CI: "true" })).toBe(true);
+    for (const CI of [undefined, "", "false", "1", "TRUE"]) expect(isLocalDatabaseUrl(url, { CI }), String(CI)).toBe(false);
   });
 
   it("requireAppUrlIfRemote : APP_URL exigée avec --env ou une base distante", () => {
@@ -96,5 +102,8 @@ describe("cible locale ou distante", () => {
     expect(() => requireAppUrlIfRemote(["--env", ".env.preprod"], { DATABASE_URL: local })).toThrow(AdminError);
     expect(() => requireAppUrlIfRemote([], { DATABASE_URL: remote, APP_URL: "  " })).toThrow(/APP_URL/);
     expect(() => requireAppUrlIfRemote(["--env", ".env.preprod"], { DATABASE_URL: remote, APP_URL: "https://preprod.example" })).not.toThrow();
+    const compose = "postgresql://u:p@postgres:5432/db";
+    expect(() => requireAppUrlIfRemote([], { DATABASE_URL: compose })).toThrow(/APP_URL/);
+    expect(() => requireAppUrlIfRemote([], { DATABASE_URL: compose, CI: "true" })).not.toThrow();
   });
 });

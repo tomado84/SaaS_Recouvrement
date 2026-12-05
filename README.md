@@ -31,7 +31,7 @@ npx prisma migrate dev
 npm run db:seed
 ```
 
-Le seed efface toute la base avant d'insérer la démo : il refuse de tourner (code 1) si `NODE_ENV=production` ou si `DATABASE_URL` ne vise pas une base locale (`localhost`, `127.0.0.1`, `::1` ou le conteneur `postgres`). Aucune dérogation n'est prévue.
+Le seed efface toute la base avant d'insérer la démo : il refuse de tourner (code 1) si `NODE_ENV=production` ou si `DATABASE_URL` ne vise pas une base locale (`localhost`, `127.0.0.1`, `::1`, ou le service `postgres` seulement en intégration continue, avec `CI=true`). Aucune dérogation n'est prévue.
 
 ```bash
 npm run dev
