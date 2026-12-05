@@ -39,6 +39,11 @@ describe("libellés du journal", () => {
     expect(actorLabel("SYSTEM")).toBe("Système");
   });
 
+  it("import : libellé français, avec le message d'origine", () => {
+    expect(eventLabel("IMPORTED", { message: "Dossier importé depuis le portefeuille du mandant" })).toBe("Import : Dossier importé depuis le portefeuille du mandant");
+    expect(eventLabel("IMPORTED", null)).toBe("Dossier importé");
+  });
+
   it("garde le code brut pour un type inconnu", () => {
     expect(eventLabel("AUTRE", { message: "x" })).toBe("AUTRE — x");
   });

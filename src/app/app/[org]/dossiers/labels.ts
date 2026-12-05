@@ -68,6 +68,8 @@ export function eventLabel(type: string, payload: unknown): string {
       const status = (s: unknown) => STATUS_LABELS[s as DossierStatus] ?? String(s);
       return `Statut : ${status(p.from)} → ${status(p.to)}${typeof p.reason === "string" && p.reason !== "" ? ` (${STATUS_REASON_LABELS[p.reason] ?? p.reason})` : ""}`;
     }
+    case "IMPORTED":
+      return typeof p.message === "string" && p.message !== "" ? `Import : ${p.message}` : "Dossier importé";
     case "NOTE":
       return String(p.note ?? "");
     default:
