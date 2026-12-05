@@ -376,12 +376,44 @@ describe.skipIf(!hasDb)("connexion en deux étapes", () => {
       expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).totpEnabledAt).toBeNull();
     });
 
-    it("beginEnrollment remplace un secret en attente", async () => {
+    it("beginEnrollment réutilise le secret en attente (rechargement de la page après le scan)", async () => {
       const { user } = await createTestUser();
       const first = await beginEnrollment(user.id);
+      const stored = (await db.user.findUniqueOrThrow({ where: { id: user.id } })).totpSecretEnc;
+      const second = await beginEnrollment(user.id);
+      expect(second.secret).toBe(first.secret);
+      expect(second.uri).toBe(first.uri);
+      expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).totpSecretEnc).toBe(stored);
+      expect((await confirmEnrollment(user.id, currentTotp(first.secret))).ok).toBe(true);
+    });
+
+    it("beginEnrollment en parallèle : un seul secret pour tous les onglets", async () => {
+      const { user } = await createTestUser();
+      const results = await Promise.all(Array.from({ length: 5 }, () => beginEnrollment(user.id)));
+      expect(new Set(results.map((r) => r.secret)).size).toBe(1);
+      expect((await confirmEnrollment(user.id, currentTotp(results[0].secret))).ok).toBe(true);
+    });
+
+    it("une nouvelle connexion abandonne le secret en attente (affiché lors d'une connexion précédente)", async () => {
+      const { user, password } = await createTestUser();
+      const seenEarlier = await beginEnrollment(user.id);
+      expect(await checkCredentials(user.email, password, freshMeta())).toMatchObject({ ok: true, needsEnrollment: true });
+      expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).totpSecretEnc).toBeNull();
+      const now = await beginEnrollment(user.id);
+      expect(now.secret).not.toBe(seenEarlier.secret);
+      expect((await confirmEnrollment(user.id, currentTotp(seenEarlier.secret))).ok).toBe(false);
+      // Un compte déjà protégé garde son secret.
+      const enrolled = await createTestUser({ withTotp: true });
+      await checkCredentials(enrolled.user.email, enrolled.password, freshMeta());
+      expect((await db.user.findUniqueOrThrow({ where: { id: enrolled.user.id } })).totpSecretEnc).toBe(enrolled.user.totpSecretEnc);
+    });
+
+    it("après une réinitialisation de la 2FA (secret effacé), un nouveau secret est généré", async () => {
+      const { user } = await createTestUser();
+      const first = await beginEnrollment(user.id);
+      await db.user.update({ where: { id: user.id }, data: { totpSecretEnc: null } });
       const second = await beginEnrollment(user.id);
       expect(second.secret).not.toBe(first.secret);
-      expect((await confirmEnrollment(user.id, currentTotp(second.secret))).ok).toBe(true);
     });
 
     it("un compte dont la 2FA est déjà activée ne peut pas se ré-enrôler (contournement)", async () => {
