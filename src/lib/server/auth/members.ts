@@ -96,6 +96,8 @@ export async function changeMemberRole(orgId: string, actor: Actor, targetUserId
 /**
  * Retrait : l'accès tombe immédiatement (requireOrg ne trouve plus l'adhésion). Si la personne
  * n'appartient plus à aucune agence, toutes ses sessions sont révoquées ; sinon elles restent valables.
+ * Les invitations encore valables qu'elle a créées dans cette agence sont révoquées dans la même
+ * transaction (audit `invitation.revoked` pour chacune).
  */
 export async function removeMember(orgId: string, actor: Actor, targetUserId: string): Promise<Result> {
   if (!can(actor.role, "org.members")) return fail(NOT_ALLOWED);
@@ -114,6 +116,24 @@ export async function removeMember(orgId: string, actor: Actor, targetUserId: st
     await tx.auditLog.create({
       data: { organizationId: orgId, userId: actor.userId, action: "member.removed", metadata: { targetUserId, role: target.role } },
     });
+    // Mise à jour conditionnelle avec RETURNING : seules les invitations réellement révoquées ici sont
+    // auditées (une acceptation concurrente déjà validée n'est pas touchée).
+    const now = new Date();
+    const revoked = await tx.$queryRaw<{ id: string }[]>`
+      UPDATE "Invitation" SET "revokedAt" = ${now}::timestamp(3)
+      WHERE "organizationId" = ${orgId} AND "invitedById" = ${targetUserId}
+        AND "acceptedAt" IS NULL AND "revokedAt" IS NULL AND "expiresAt" > ${now}::timestamp(3)
+      RETURNING "id"`;
+    if (revoked.length > 0) {
+      await tx.auditLog.createMany({
+        data: revoked.map((r) => ({
+          organizationId: orgId,
+          userId: actor.userId,
+          action: "invitation.revoked",
+          metadata: { invitationId: r.id, reason: "inviter_removed", targetUserId },
+        })),
+      });
+    }
     const remaining = await tx.membership.count({ where: { userId: targetUserId } });
     if (remaining === 0) await revokeAllSessions(targetUserId, undefined, new Date(), tx);
     return { ok: true as const, remaining };
