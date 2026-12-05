@@ -76,6 +76,17 @@ describe("DossierEntrySchema", () => {
     const r = DossierEntrySchema.safeParse(e);
     expect(r.success && r.data.debtor.address.country).toBe("FR");
   });
+  it("pays : code ISO à 2 lettres, mis en majuscules", () => {
+    const withCountry = (country: string) => {
+      const e = entry();
+      e.debtor.address.country = country;
+      return DossierEntrySchema.safeParse(e);
+    };
+    const be = withCountry(" be ");
+    expect(be.success && be.data.debtor.address.country).toBe("BE");
+    expect(withCountry("France").success).toBe(false);
+    expect(withCountry("F").success).toBe(false);
+  });
   it("refuse 0 facture, SIREN invalide, date mal formée", () => {
     expect(DossierEntrySchema.safeParse(entry([])).success).toBe(false);
     const e = entry(); e.debtor.siren = "123";

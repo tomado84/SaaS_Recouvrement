@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { checkComponent, FIXED_INDEMNITY_CENTS } from "@/lib/domain/claims";
 import {
+  COUNTRY_MESSAGE,
   debtorBaseOf,
   DossierEntrySchema,
   type ClaimEntry,
@@ -216,6 +217,7 @@ function debtorErrors(draft: EntryDraft, errors: Record<string, string>) {
     errors["debtor.siren"] = "Le SIREN comporte 9 chiffres.";
   const badEmail = splitList(d.emails).find((e) => !EmailSchema.safeParse(e).success);
   if (badEmail !== undefined) errors["debtor.emails"] = `Email invalide : ${badEmail}`;
+  if (d.country.trim() !== "" && d.country.trim().length !== 2) errors["debtor.address.country"] = COUNTRY_MESSAGE;
 }
 
 function invoicesErrors(draft: EntryDraft, errors: Record<string, string>) {

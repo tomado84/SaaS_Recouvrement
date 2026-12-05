@@ -67,8 +67,9 @@ export function DebtorFieldset({ entry, identityLock, children }: { entry: Debto
         <div className="grid grid-cols-3 gap-2">
           <input {...text("postalCode", true)} placeholder="Code postal" aria-label="Code postal" />
           <input {...text("city")} placeholder="Ville" aria-label="Ville" />
-          <input {...text("country")} placeholder="Pays (FR)" aria-label="Pays" />
+          <input {...text("country")} placeholder="Pays (FR)" aria-label="Pays (code à 2 lettres)" maxLength={2} />
         </div>
+        {errors["debtor.address.country"] && <span className="block text-xs text-red-600">{errors["debtor.address.country"]}</span>}
       </fieldset>
 
       {children}

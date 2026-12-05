@@ -5,6 +5,8 @@ import { formatEUR } from "./money";
 import { normalizeRefKey, parseAmountCents, parseDateOnly, todayInParis } from "./normalize";
 import type { DebtorType } from "./types";
 
+export const COUNTRY_MESSAGE = "Pays : code à 2 lettres (FR, BE…).";
+
 const DateOnlyString = z.string().refine((s) => parseDateOnly(s) !== null, "Date invalide (format AAAA-MM-JJ).");
 
 export const ClaimLineEntrySchema = z.object({
@@ -28,7 +30,8 @@ export const PostalAddressSchema = z.object({
   addressLine2: z.string().nullable(),
   postalCode: z.string().nullable(),
   city: z.string().nullable(),
-  country: z.string().default("FR"),
+  // Code pays ISO à 2 lettres (FR, BE…) : le contrôle du code postal français en dépend.
+  country: z.string().trim().length(2, COUNTRY_MESSAGE).toUpperCase().default("FR"),
 });
 
 export const DebtorEntrySchema = z.object({
