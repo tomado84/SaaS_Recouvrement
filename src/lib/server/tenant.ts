@@ -1,5 +1,6 @@
 import "server-only";
 import { notFound, redirect } from "next/navigation";
+import type { Prisma } from "@/generated/prisma/client";
 import { can, type Action, type Role } from "@/lib/domain/permissions";
 import { db } from "./db";
 import { readSession } from "./session";
@@ -48,8 +49,8 @@ export async function defaultOrgSlug(userId: string): Promise<string | null> {
   return membership?.organization.slug ?? null;
 }
 
-export async function audit(ctx: TenantContext, action: string, metadata?: Record<string, unknown>) {
+export async function audit(ctx: TenantContext, action: string, metadata?: Prisma.InputJsonValue) {
   await db.auditLog.create({
-    data: { organizationId: ctx.org.id, userId: ctx.user.id, action, metadata: metadata as object | undefined },
+    data: { organizationId: ctx.org.id, userId: ctx.user.id, action, metadata },
   });
 }
